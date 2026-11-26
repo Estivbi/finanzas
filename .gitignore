@@ -1,0 +1,22 @@
+# Rust
+/target
+
+# Frontend
+web/node_modules
+web/dist
+
+# Datos: nunca al repo
+*.db
+*.sqlite
+*.sqlite3
+data/
+datos-reales/
+*.csv
+*.xlsx
+*.pdf
+!fixtures/**
+
+# Entorno
+.env
+.env.*
+.DS_Store

@@ -1,0 +1,8 @@
+//! Lógica pura de finanzas personales, sin I/O de red ni acceso a disco.
+//!
+//! Mantener este crate aislado garantiza por compilador que las reglas de negocio
+//! (importación, categorización, metas y sugerencias) se puedan probar de forma
+//! determinista y rápida sin levantar servidor ni base de datos.
+
+/// Versión del crate `nucleo`, expuesta para verificar el enlazado del workspace.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
