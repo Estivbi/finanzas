@@ -176,10 +176,13 @@ async function pedirJson<T>(url: string, opciones?: RequestInit): Promise<T> {
   return (await resp.json()) as T;
 }
 
-export function importarCsv(banco: Banco, contenido: string): Promise<RespuestaImportar> {
+export function importarArchivo(
+  banco: Banco,
+  contenido: ArrayBuffer
+): Promise<RespuestaImportar> {
   return pedirJson<RespuestaImportar>(`/importar?banco=${encodeURIComponent(banco)}`, {
     method: "POST",
-    headers: { "Content-Type": "text/csv; charset=utf-8" },
+    headers: { "Content-Type": "application/octet-stream" },
     body: contenido,
   });
 }

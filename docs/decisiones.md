@@ -132,3 +132,18 @@ Cada decisión incluye contexto, alternativas descartadas, decisión adoptada y 
   - *Delegar cálculos en un LLM:* Rompe la regla de privacidad/fiabilidad; los números los calcula siempre Rust.
   - *`std::fs::copy` directo sobre `finanzas.db`:* En modo WAL puede producir copias inconsistentes si hay transacciones sin checkpoint en `-wal`.
 - **Consecuencias:** Cero dependencias nuevas, sugerencias 100% explicables listas para redactarse opcionalmente en el Hito 8 y copias de seguridad íntegras en un solo archivo.
+
+---
+
+## 0009 - Soporte binario `.xlsx` (BBVA) y `.pdf` (Trade Republic) mediante magic bytes
+- **Fecha:** 2026-11-27
+- **Estado:** Aceptada
+- **Contexto:** Tras probar con exportaciones reales, BBVA puede entregar Excel (`.xlsx`) además de `.csv` y Trade Republic entrega extractos en `.pdf`.
+- **Decisión:**
+  - Añadir `calamine` (`dates`, sin features innecesarias) en `nucleo` para leer `.xlsx` en `ImportadorBbva` detectando `PK\x03\x04`.
+  - Añadir `pdf-extract` en `nucleo` para extraer texto PDF en memoria en `ImportadorTradeRepublic` detectando `%PDF-`.
+  - Enviar el archivo como `ArrayBuffer` (`application/octet-stream`) desde `VistaImportar.tsx` y ampliar el límite del cuerpo de `POST /importar` a 10 MiB.
+- **Alternativas descartadas:**
+  - *Conversión manual a CSV o invocación a `pdftotext` externo:* Rompería la experiencia de binario autocontenido.
+  - *Cambiar el contrato HTTP a `multipart/form-data`:* Innecesario cuando el endpoint ya recibe `Bytes` raw y los formatos se distinguen de forma inequívoca por sus magic bytes.
+- **Consecuencias:** La web y `curl --data-binary` aceptan `.csv`, `.xlsx` y `.pdf` de forma transparente sin cambiar endpoints ni dependencias del sistema.
