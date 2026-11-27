@@ -4,5 +4,8 @@
 //! (importación, categorización, metas y sugerencias) se puedan probar de forma
 //! determinista y rápida sin levantar servidor ni base de datos.
 
+pub mod importadores;
+pub mod modelo;
+
 /// Versión del crate `nucleo`, expuesta para verificar el enlazado del workspace.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

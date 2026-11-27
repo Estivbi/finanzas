@@ -19,3 +19,21 @@ Cada decisión incluye contexto, alternativas descartadas, decisión adoptada y 
   - *Añadir `walkdir` o crates de testing en Hito 0:* Innecesario para recorrer un árbol pequeño; añade dependencias y tiempo de compilación sin beneficio real.
   - *Uso de floats (`f64`) o crates pesados de BigDecimal:* Los céntimos enteros en `i64` son exactos, sin errores de redondeo IEEE-754 y sin sobrecoste de asignación.
 - **Consecuencias:** Mayor claridad arquitectónica, compilaciones rápidas (~0.2 s en el esqueleto), cero código muerto y suite de pruebas independiente.
+
+---
+
+## 0002 - Parseo decimal exacto, huella determinista y dependencias del Hito 1
+- **Fecha:** 2026-11-27
+- **Estado:** Aceptada
+- **Contexto:** El Hito 1 introduce el modelo monetario (`Dinero`, `Movimiento`), el importador CSV de Revolut y la deduplicación entre importaciones.
+- **Decisión:**
+  - `Dinero(i64)` parsea decimales carácter a carácter con aritmética `checked_*`, rechazando más de 2 decimales y sin pasar jamás por `f64`.
+  - La comisión de Revolut (`Fee`) se conserva en `Movimiento::comision` en lugar de netearse silenciosamente en `importe`.
+  - La huella de deduplicación es una clave canónica en texto (`banco|cuenta|YYYY-MM-DD|centimos|divisa|concepto_norm|ocurrencia`) con contador de ocurrencia por lote, sin crates de hash.
+  - Se añaden únicamente `csv` (`1.x`) y `chrono` (`0.4`, `default-features = false, features = ["std"]`) en `nucleo`. Se omiten `thiserror`, `serde` y `clap` hasta que sean necesarios.
+- **Alternativas descartadas:**
+  - *`str::split(',')` manual:* Frágil ante conceptos con comas entrecomilladas.
+  - *`DefaultHasher` de `std`:* No es estable entre ejecuciones ni versiones de Rust; no sirve para persistir huellas en SQLite en el Hito 3.
+  - *`sha2`/`blake3`:* Dependencia innecesaria cuando la clave canónica ya es única, legible en tests y válida como índice `UNIQUE` en SQLite.
+  - *`thiserror` y `clap` en Hito 1:* Añaden proc-macros y tiempo de compilación para un único tipo de error y un único argumento posicional opcional.
+- **Consecuencias:** Núcleo determinista, sin `unwrap()` en el parseo de entrada, errores libres de datos sensibles y compilación rápida (~1 s).
