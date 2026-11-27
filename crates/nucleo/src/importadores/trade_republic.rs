@@ -428,7 +428,12 @@ impl Importador for ImportadorTradeRepublic {
             };
         }
 
-        if bytes.starts_with(MAGIC_PDF) {
+        // Según la especificación PDF, `%PDF-` puede aparecer dentro de los primeros 1024 bytes.
+        let es_pdf = bytes
+            .get(..bytes.len().min(1024))
+            .is_some_and(|cab| cab.windows(MAGIC_PDF.len()).any(|w| w == MAGIC_PDF));
+
+        if es_pdf {
             importar_pdf(&bytes)
         } else {
             importar_csv(&bytes)
