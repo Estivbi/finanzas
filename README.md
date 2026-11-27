@@ -102,9 +102,22 @@ finanzas/
 
 Cada banco implementa el trait `Importador` en `crates/nucleo/src/importadores/` y devuelve `ResultadoImportacion` (movimientos normalizados + errores por fila sin abortar el archivo). Puedes añadir soporte para tu banco creando un nuevo módulo con su fixture sintético en `fixtures/` y sus tests TDD.
 
-### IA local opcional (roadmap)
+### Asistente conversacional de gastos (IA opcional, OpenAI-compatible)
 
-Todos los cálculos financieros los realiza el código en Rust con precisión exacta en céntimos. La fase opcional de redacción en lenguaje natural está diseñada para cualquier proveedor **OpenAI-compatible local** (Ollama, LM Studio, `llama.cpp`, MLX) desactivado por defecto.
+Todos los cálculos financieros los realiza Rust en céntimos enteros. De forma **opcional y desactivada por defecto** (0 llamadas externas), puedes activar la pestaña **Asistente** para conversar sobre tus gastos y metas conectando cualquier proveedor compatible con `/v1/chat/completions` (solo recibe cifras agregadas anónimas, nunca extractos crudos ni IBANs):
+
+```bash
+# Opción A: 100% local con Ollama (o LM Studio / llama.cpp)
+FINANZAS_LLM_URL="http://127.0.0.1:11434/v1" \
+FINANZAS_LLM_MODEL="llama3.2:3b" \
+cargo run --release -p servidor
+
+# Opción B: API externa OpenAI-compatible (ej. Google Gemini API, sin descargar modelos)
+FINANZAS_LLM_URL="https://generativelanguage.googleapis.com/v1beta/openai" \
+FINANZAS_LLM_MODEL="gemini-2.5-flash" \
+FINANZAS_LLM_API_KEY="TU_CLAVE_AQUI" \
+cargo run --release -p servidor
+```
 
 ---
 

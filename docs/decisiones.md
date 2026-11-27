@@ -163,3 +163,18 @@ Cada decisión incluye contexto, alternativas descartadas, decisión adoptada y 
   - *Borrar movimientos no operativos:* Perdería trazabilidad y rompería la deduplicación idempotente al reimportar.
   - *Categorías mágicas como filtro de exclusión:* Mezclaría clasificación de gasto con naturaleza contable del flujo.
 - **Consecuencias:** La foto mensual refleja con exactitud cuánto se gana, cuánto se gasta y qué margen libre queda cada mes, manteniendo cero dependencias nuevas.
+
+---
+
+## 0011 - Asistente conversacional OpenAI-compatible desactivado por defecto (Hito 8)
+- **Fecha:** 2026-11-27
+- **Estado:** Aceptada
+- **Contexto:** Se desea poder conversar con un LLM sobre control de gastos y metas sin acoplar el proyecto a un único motor (permitiendo tanto Ollama/LM Studio local como Gemini/OpenAI API en la nube) y manteniendo el modo offline por defecto.
+- **Decisión:**
+  - Generar en `nucleo::contexto_ia` un contexto textual compacto con **solo cifras agregadas ya calculadas** (capacidad mensual, categorías, recurrentes, metas y sugerencias), excluyendo extractos crudos, nombres personales e IBANs.
+  - Añadir `reqwest` (`json`, `rustls-tls`) únicamente en `servidor` para hablar con `{FINANZAS_LLM_URL}/chat/completions` con timeout de 30 s e historial acotado a 10 turnos.
+  - Si `FINANZAS_LLM_URL` no está definida, la IA permanece desactivada (0 llamadas salientes).
+- **Alternativas descartadas:**
+  - *Acoplar a la API propietaria de Ollama o a un SDK externo de Node:* Restringiría proveedores o rompería el binario único.
+  - *Enviar filas crudas de movimientos al LLM:* Expondría datos sensibles innecesariamente y permitiría al modelo inventar sumas.
+- **Consecuencias:** Compatible con cualquier proveedor OpenAI-compatible local o en nube, privacidad preservada por defecto y `nucleo` 100% libre de red.

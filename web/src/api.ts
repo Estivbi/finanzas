@@ -168,6 +168,17 @@ export interface Sugerencia {
   evidencia: string[];
 }
 
+export interface EstadoAsistente {
+  activo: boolean;
+  modelo: string | null;
+  proveedor_local: boolean;
+}
+
+export interface MensajeChat {
+  rol: "user" | "assistant";
+  contenido: string;
+}
+
 export const ETIQUETA_BANCO: Record<Banco, string> = {
   revolut: "Revolut",
   bbva: "BBVA",
@@ -313,4 +324,19 @@ export function guardarRegla(payload: {
 
 export function obtenerSugerencias(): Promise<Sugerencia[]> {
   return pedirJson<Sugerencia[]>("/sugerencias");
+}
+
+export function obtenerEstadoAsistente(): Promise<EstadoAsistente> {
+  return pedirJson<EstadoAsistente>("/asistente/estado");
+}
+
+export function enviarMensajeAsistente(
+  mensaje: string,
+  historial: MensajeChat[]
+): Promise<{ respuesta: string }> {
+  return pedirJson<{ respuesta: string }>("/asistente/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mensaje, historial }),
+  });
 }

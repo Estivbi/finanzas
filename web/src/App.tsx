@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   AnalisisRecurrentes,
+  EstadoAsistente,
   MetaConProyeccion,
   Movimiento,
   Regla,
   Resumen,
   Sugerencia,
+  obtenerEstadoAsistente,
   obtenerMetas,
   obtenerMovimientos,
   obtenerRecurrentes,
@@ -13,6 +15,7 @@ import {
   obtenerResumen,
   obtenerSugerencias,
 } from "./api";
+import { VistaAsistente } from "./components/VistaAsistente";
 import { VistaImportar } from "./components/VistaImportar";
 import { VistaMetas } from "./components/VistaMetas";
 import { VistaMovimientos } from "./components/VistaMovimientos";
@@ -26,6 +29,7 @@ type Pestana =
   | "importar"
   | "metas"
   | "sugerencias"
+  | "asistente"
   | "reglas";
 
 const PESTANAS: { id: Pestana; etiqueta: string }[] = [
@@ -34,6 +38,7 @@ const PESTANAS: { id: Pestana; etiqueta: string }[] = [
   { id: "importar", etiqueta: "Importar" },
   { id: "metas", etiqueta: "Metas" },
   { id: "sugerencias", etiqueta: "Sugerencias" },
+  { id: "asistente", etiqueta: "Asistente" },
   { id: "reglas", etiqueta: "Reglas" },
 ];
 
@@ -47,18 +52,21 @@ export function App() {
   const [metas, setMetas] = useState<MetaConProyeccion[]>([]);
   const [reglas, setReglas] = useState<Regla[]>([]);
   const [sugerencias, setSugerencias] = useState<Sugerencia[]>([]);
+  const [estadoAsistente, setEstadoAsistente] =
+    useState<EstadoAsistente | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const recargarTodo = useCallback(async () => {
     setError(null);
     try {
-      const [res, rec, movs, ms, regs, sugs] = await Promise.all([
+      const [res, rec, movs, ms, regs, sugs, estIa] = await Promise.all([
         obtenerResumen(),
         obtenerRecurrentes(),
         obtenerMovimientos(),
         obtenerMetas(),
         obtenerReglas(),
         obtenerSugerencias(),
+        obtenerEstadoAsistente(),
       ]);
       setResumen(res);
       setRecurrentes(rec);
@@ -66,6 +74,7 @@ export function App() {
       setMetas(ms);
       setReglas(regs);
       setSugerencias(sugs);
+      setEstadoAsistente(estIa);
     } catch (err) {
       setError(
         err instanceof Error
@@ -128,6 +137,9 @@ export function App() {
         )}
         {pestana === "sugerencias" && (
           <VistaSugerencias sugerencias={sugerencias} />
+        )}
+        {pestana === "asistente" && (
+          <VistaAsistente estado={estadoAsistente} />
         )}
         {pestana === "reglas" && (
           <VistaReglas reglas={reglas} onCambio={recargarTodo} />

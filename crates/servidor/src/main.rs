@@ -8,6 +8,7 @@
 mod almacen;
 mod api;
 mod estaticos;
+mod llm;
 
 use std::env;
 use std::fs;
@@ -94,15 +95,25 @@ async fn main() -> ExitCode {
         }
     };
 
+    let llm_config = llm::ConfigLlm::desde_entorno();
     let url = format!("http://{direccion}");
     eprintln!("finanzas v{} escuchando en {url}", nucleo::VERSION);
     eprintln!("Base de datos: {}", ruta_bd.display());
+    if let Some(cfg) = &llm_config {
+        let est = cfg.estado();
+        eprintln!(
+            "Asistente IA: activo (modelo={}, local={})",
+            cfg.modelo, est.proveedor_local
+        );
+    } else {
+        eprintln!("Asistente IA: desactivado (modo offline)");
+    }
 
     if env::var("FINANZAS_NO_BROWSER").as_deref() != Ok("1") {
         abrir_navegador(&url);
     }
 
-    if let Err(err) = axum::serve(listener, api::router(almacen)).await {
+    if let Err(err) = axum::serve(listener, api::router(almacen, llm_config)).await {
         eprintln!("Error del servidor HTTP: {err}");
         return ExitCode::FAILURE;
     }
