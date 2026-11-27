@@ -12,18 +12,18 @@ use chrono::{NaiveDate, NaiveDateTime};
 use crate::importadores::{Importador, ResultadoImportacion, asignar_huellas};
 use crate::modelo::{Banco, Dinero, ErrorFila, Movimiento};
 
-const COL_PRODUCT: &str = "Product";
-const COL_STARTED_DATE: &str = "Started Date";
-const COL_COMPLETED_DATE: &str = "Completed Date";
-const COL_DESCRIPTION: &str = "Description";
-const COL_AMOUNT: &str = "Amount";
-const COL_FEE: &str = "Fee";
-const COL_CURRENCY: &str = "Currency";
-const COL_STATE: &str = "State";
+const COL_PRODUCT: &[&str] = &["Product", "Producto"];
+const COL_STARTED_DATE: &[&str] = &["Started Date", "Fecha de inicio"];
+const COL_COMPLETED_DATE: &[&str] = &["Completed Date", "Fecha de finalización"];
+const COL_DESCRIPTION: &[&str] = &["Description", "Descripción"];
+const COL_AMOUNT: &[&str] = &["Amount", "Importe"];
+const COL_FEE: &[&str] = &["Fee", "Comisión"];
+const COL_CURRENCY: &[&str] = &["Currency", "Divisa"];
+const COL_STATE: &[&str] = &["State", "Estado"];
 
-const ESTADO_COMPLETADO: &str = "COMPLETED";
+const ESTADOS_COMPLETADOS: &[&str] = &["COMPLETED", "COMPLETADO"];
 
-/// Parser para archivos CSV exportados desde Revolut.
+/// Parser para archivos CSV exportados desde Revolut (cabeceras en inglés o español).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ImportadorRevolut;
 
@@ -40,13 +40,16 @@ struct IndicesColumnas {
 
 impl IndicesColumnas {
     fn desde_cabeceras(cabeceras: &csv::StringRecord) -> Result<Self, ErrorFila> {
-        let buscar = |nombre: &'static str| -> Result<usize, ErrorFila> {
+        let buscar = |nombres: &'static [&'static str]| -> Result<usize, ErrorFila> {
             cabeceras
                 .iter()
-                .position(|c| c.trim() == nombre)
+                .position(|c| {
+                    let limpia = c.trim_start_matches('\u{feff}').trim();
+                    nombres.contains(&limpia)
+                })
                 .ok_or_else(|| ErrorFila {
                     fila: 1,
-                    columna: nombre,
+                    columna: nombres[0],
                     motivo: "columna obligatoria ausente en la cabecera".to_string(),
                 })
         };
@@ -121,16 +124,16 @@ impl Importador for ImportadorRevolut {
             let campo = |idx: usize| registro.get(idx).map(str::trim).unwrap_or("");
 
             let estado = campo(cols.state);
-            if estado != ESTADO_COMPLETADO {
+            if !ESTADOS_COMPLETADOS.contains(&estado) {
                 resultado.omitidos += 1;
                 continue;
             }
 
             let fecha_bruta = campo(cols.completed_date);
             let (col_fecha, texto_fecha) = if !fecha_bruta.is_empty() {
-                (COL_COMPLETED_DATE, fecha_bruta)
+                (COL_COMPLETED_DATE[0], fecha_bruta)
             } else {
-                (COL_STARTED_DATE, campo(cols.started_date))
+                (COL_STARTED_DATE[0], campo(cols.started_date))
             };
 
             let fecha = match parsear_fecha_revolut(texto_fecha) {
@@ -150,7 +153,7 @@ impl Importador for ImportadorRevolut {
                 Err(motivo) => {
                     resultado.errores.push(ErrorFila {
                         fila,
-                        columna: COL_AMOUNT,
+                        columna: COL_AMOUNT[0],
                         motivo: motivo.to_string(),
                     });
                     continue;
@@ -166,7 +169,7 @@ impl Importador for ImportadorRevolut {
                     Err(motivo) => {
                         resultado.errores.push(ErrorFila {
                             fila,
-                            columna: COL_FEE,
+                            columna: COL_FEE[0],
                             motivo: motivo.to_string(),
                         });
                         continue;
@@ -178,7 +181,7 @@ impl Importador for ImportadorRevolut {
             if divisa.is_empty() {
                 resultado.errores.push(ErrorFila {
                     fila,
-                    columna: COL_CURRENCY,
+                    columna: COL_CURRENCY[0],
                     motivo: "divisa vacía".to_string(),
                 });
                 continue;
@@ -188,7 +191,7 @@ impl Importador for ImportadorRevolut {
             if cuenta.is_empty() {
                 resultado.errores.push(ErrorFila {
                     fila,
-                    columna: COL_PRODUCT,
+                    columna: COL_PRODUCT[0],
                     motivo: "cuenta vacía".to_string(),
                 });
                 continue;
@@ -271,5 +274,22 @@ eur,COMPLETED,-4.50,0.10,Metro Ciudad,,2026-02-03 08:15:00,Current
         assert_eq!(mov.importe, Dinero::desde_centimos(-450));
         assert_eq!(mov.comision, Dinero::desde_centimos(10));
         assert_eq!(mov.divisa, "EUR");
+    }
+
+    #[test]
+    fn soporta_cabeceras_en_espanol_y_omite_devuelto() {
+        let csv_datos = "\
+Tipo,Producto,Fecha de inicio,Fecha de finalización,Descripción,Importe,Comisión,Divisa,State,Saldo
+Pago con tarjeta,Actual,2026-10-16 14:00:00,2026-10-17 06:00:00,Tienda Sintetica,-16.50,0.00,EUR,COMPLETADO,83.50
+Pago con tarjeta,Actual,2026-10-18 10:00:00,,Cargo Devuelto,-1.00,0.00,EUR,DEVUELTO,
+Recargas,Actual,2026-10-20 12:00:00,2026-10-20 12:00:01,Recarga Ejemplo,100.00,0.00,EUR,COMPLETADO,183.50
+";
+        let res = ImportadorRevolut.importar(csv_datos.as_bytes());
+        assert!(res.errores.is_empty(), "errores: {:?}", res.errores);
+        assert_eq!(res.movimientos.len(), 2);
+        assert_eq!(res.omitidos, 1);
+        assert_eq!(res.movimientos[0].cuenta, "Actual");
+        assert_eq!(res.movimientos[0].importe, Dinero::desde_centimos(-1_650));
+        assert_eq!(res.movimientos[1].importe, Dinero::desde_centimos(10_000));
     }
 }
