@@ -5,23 +5,28 @@
 //! rutas, IDs y recuentos, nunca importes, conceptos ni datos bancarios.
 
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate};
 use nucleo::importadores::Importador;
 use nucleo::importadores::bbva::ImportadorBbva;
 use nucleo::importadores::revolut::ImportadorRevolut;
 use nucleo::importadores::trade_republic::ImportadorTradeRepublic;
-use nucleo::modelo::{Banco, ErrorFila};
+use nucleo::metas::{Meta, ProyeccionMeta, ahorro_mensual_medio, proyectar_meta};
+use nucleo::modelo::{Banco, Dinero, ErrorFila};
+use nucleo::recurrentes::{AnalisisRecurrentes, analizar_recurrentes};
 use nucleo::reglas::{PRIORIDAD_USUARIO, aplicar_reglas};
 use nucleo::resumen::{Resumen, calcular_resumen};
 use serde::{Deserialize, Serialize};
 
-use crate::almacen::{Almacen, FiltroMovimientos, MovimientoPersistido, ReglaPersistida};
+use crate::almacen::{
+    Almacen, FiltroMovimientos, MetaPersistida, MovimientoPersistido, ReglaPersistida,
+};
 
 type Estado = Arc<Mutex<Almacen>>;
 type ErrorHttp = (StatusCode, Json<ErrorApi>);
@@ -87,6 +92,43 @@ fn recordar_por_defecto() -> bool {
     true
 }
 
+#[derive(Deserialize)]
+struct QueryMetas {
+    fecha: Option<NaiveDate>,
+}
+
+#[derive(Deserialize)]
+struct CuerpoMeta {
+    nombre: String,
+    objetivo: Dinero,
+    #[serde(default)]
+    ahorrado: Dinero,
+    #[serde(default = "divisa_por_defecto")]
+    divisa: String,
+    fecha_objetivo: NaiveDate,
+}
+
+fn divisa_por_defecto() -> String {
+    "EUR".to_string()
+}
+
+#[derive(Serialize)]
+struct MetaConProyeccion {
+    #[serde(flatten)]
+    meta: MetaPersistida,
+    proyeccion: ProyeccionMeta,
+}
+
+fn fecha_hoy_utc() -> NaiveDate {
+    let segs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    DateTime::from_timestamp(segs, 0)
+        .map(|dt| dt.date_naive())
+        .unwrap_or(NaiveDate::MIN)
+}
+
 fn error_interno(mensaje: &'static str) -> ErrorHttp {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -108,6 +150,8 @@ pub fn router(almacen: Almacen) -> Router {
         .route("/movimientos/{id}/categoria", patch(corregir_categoria))
         .route("/resumen", get(obtener_resumen))
         .route("/reglas", get(listar_reglas).post(crear_regla))
+        .route("/recurrentes", get(obtener_recurrentes))
+        .route("/metas", get(listar_metas).post(guardar_meta))
         .with_state(estado)
 }
 
@@ -284,6 +328,103 @@ async fn corregir_categoria(
     Ok(Json(mov))
 }
 
+async fn obtener_recurrentes(
+    State(estado): State<Estado>,
+) -> Result<Json<AnalisisRecurrentes>, ErrorHttp> {
+    let persistidos = {
+        let almacen = estado
+            .lock()
+            .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
+        almacen
+            .listar_movimientos(&FiltroMovimientos::default())
+            .map_err(|_| error_interno("no se pudieron consultar los movimientos"))?
+    };
+
+    let movimientos: Vec<_> = persistidos.into_iter().map(|m| m.movimiento).collect();
+    let analisis = analizar_recurrentes(&movimientos);
+    eprintln!("GET /recurrentes detectados={}", analisis.recurrentes.len());
+    Ok(Json(analisis))
+}
+
+async fn listar_metas(
+    State(estado): State<Estado>,
+    Query(query): Query<QueryMetas>,
+) -> Result<Json<Vec<MetaConProyeccion>>, ErrorHttp> {
+    let hoy = query.fecha.unwrap_or_else(fecha_hoy_utc);
+    let (metas, persistidos) = {
+        let almacen = estado
+            .lock()
+            .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
+        let metas = almacen
+            .listar_metas()
+            .map_err(|_| error_interno("no se pudieron consultar las metas"))?;
+        let movs = almacen
+            .listar_movimientos(&FiltroMovimientos::default())
+            .map_err(|_| error_interno("no se pudieron consultar los movimientos"))?;
+        (metas, movs)
+    };
+
+    let movimientos: Vec<_> = persistidos.into_iter().map(|m| m.movimiento).collect();
+    let respuesta: Vec<MetaConProyeccion> = metas
+        .into_iter()
+        .map(|meta| {
+            let ahorro = ahorro_mensual_medio(&movimientos, &meta.meta.divisa);
+            let proyeccion = proyectar_meta(&meta.meta, ahorro, hoy);
+            MetaConProyeccion { meta, proyeccion }
+        })
+        .collect();
+
+    eprintln!("GET /metas total={}", respuesta.len());
+    Ok(Json(respuesta))
+}
+
+async fn guardar_meta(
+    State(estado): State<Estado>,
+    Query(query): Query<QueryMetas>,
+    Json(cuerpo): Json<CuerpoMeta>,
+) -> Result<Json<MetaConProyeccion>, ErrorHttp> {
+    if cuerpo.nombre.trim().is_empty() || cuerpo.divisa.trim().is_empty() {
+        return Err(error_peticion("el nombre y la divisa son obligatorios"));
+    }
+    if cuerpo.objetivo.centimos() <= 0 {
+        return Err(error_peticion(
+            "el importe objetivo debe ser mayor que cero",
+        ));
+    }
+    if cuerpo.ahorrado.centimos() < 0 {
+        return Err(error_peticion("el importe ahorrado no puede ser negativo"));
+    }
+
+    let hoy = query.fecha.unwrap_or_else(fecha_hoy_utc);
+    let nueva = Meta {
+        nombre: cuerpo.nombre,
+        objetivo: cuerpo.objetivo,
+        ahorrado: cuerpo.ahorrado,
+        divisa: cuerpo.divisa,
+        fecha_objetivo: cuerpo.fecha_objetivo,
+    };
+
+    let (meta, persistidos) = {
+        let mut almacen = estado
+            .lock()
+            .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
+        let meta = almacen
+            .guardar_meta(&nueva)
+            .map_err(|_| error_interno("no se pudo guardar la meta"))?;
+        let movs = almacen
+            .listar_movimientos(&FiltroMovimientos::default())
+            .map_err(|_| error_interno("no se pudieron consultar los movimientos"))?;
+        (meta, movs)
+    };
+
+    let movimientos: Vec<_> = persistidos.into_iter().map(|m| m.movimiento).collect();
+    let ahorro = ahorro_mensual_medio(&movimientos, &meta.meta.divisa);
+    let proyeccion = proyectar_meta(&meta.meta, ahorro, hoy);
+
+    eprintln!("POST /metas id={}", meta.id);
+    Ok(Json(MetaConProyeccion { meta, proyeccion }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,5 +561,45 @@ mod tests {
                 .iter()
                 .any(|c| c.categoria == "Trabajo")
         );
+
+        // Crear meta "Coche" y verificar proyección al ritmo actual
+        let hoy = NaiveDate::from_ymd_opt(2026, 3, 1).expect("fecha");
+        let Json(meta_res) = guardar_meta(
+            State(Arc::clone(&estado)),
+            Query(QueryMetas { fecha: Some(hoy) }),
+            Json(CuerpoMeta {
+                nombre: "Coche".to_string(),
+                objetivo: Dinero::desde_centimos(1_200_000),
+                ahorrado: Dinero::desde_centimos(200_000),
+                divisa: "EUR".to_string(),
+                fecha_objetivo: NaiveDate::from_ymd_opt(2027, 11, 1).expect("fecha objetivo"),
+            }),
+        )
+        .await
+        .expect("guardar meta");
+        assert_eq!(meta_res.meta.meta.nombre, "Coche");
+        assert_eq!(
+            meta_res.proyeccion.restante,
+            Dinero::desde_centimos(1_000_000)
+        );
+        assert!(
+            meta_res
+                .proyeccion
+                .meses_estimados_al_ritmo_actual
+                .is_some()
+        );
+
+        let Json(metas) = listar_metas(
+            State(Arc::clone(&estado)),
+            Query(QueryMetas { fecha: Some(hoy) }),
+        )
+        .await
+        .expect("listar metas");
+        assert_eq!(metas.len(), 1);
+
+        let Json(rec) = obtener_recurrentes(State(estado))
+            .await
+            .expect("obtener recurrentes");
+        assert!(!rec.por_divisa.is_empty());
     }
 }

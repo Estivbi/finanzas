@@ -8,6 +8,7 @@ use std::path::Path;
 
 use chrono::NaiveDate;
 use nucleo::importadores::normalizar_concepto;
+use nucleo::metas::Meta;
 use nucleo::modelo::{Banco, Dinero, Movimiento};
 use nucleo::reglas::{
     PRIORIDAD_CORRECCION_MANUAL, ReglaCategoria, categorizar_concepto, reglas_por_defecto,
@@ -32,6 +33,14 @@ pub struct ReglaPersistida {
     pub patron: String,
     pub categoria: String,
     pub prioridad: i32,
+}
+
+/// Meta de ahorro persistida en SQLite con su identificador local.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MetaPersistida {
+    pub id: i64,
+    #[serde(flatten)]
+    pub meta: Meta,
 }
 
 impl ReglaPersistida {
@@ -129,6 +138,23 @@ impl Almacen {
             }
 
             tx.pragma_update(None, "user_version", 2)?;
+            tx.commit()?;
+            version = 2;
+        }
+
+        if version < 3 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS metas (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    nombre TEXT NOT NULL UNIQUE,
+                    objetivo_centimos INTEGER NOT NULL,
+                    ahorrado_centimos INTEGER NOT NULL DEFAULT 0,
+                    divisa TEXT NOT NULL DEFAULT 'EUR',
+                    fecha_objetivo TEXT NOT NULL
+                );",
+            )?;
+            tx.pragma_update(None, "user_version", 3)?;
             tx.commit()?;
         }
 
@@ -342,6 +368,71 @@ impl Almacen {
 
         tx.commit()?;
         Ok(Some(actualizado))
+    }
+
+    /// Lista todas las metas guardadas ordenadas por fecha objetivo ascendente.
+    pub fn listar_metas(&self) -> Result<Vec<MetaPersistida>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, nombre, objetivo_centimos, ahorrado_centimos, divisa, fecha_objetivo
+             FROM metas
+             ORDER BY fecha_objetivo ASC, id ASC",
+        )?;
+
+        let filas = stmt.query_map([], Self::mapear_meta)?;
+        let mut metas = Vec::new();
+        for fila in filas {
+            metas.push(fila?);
+        }
+        Ok(metas)
+    }
+
+    /// Crea o actualiza una meta por `nombre` (upsert).
+    pub fn guardar_meta(&mut self, meta: &Meta) -> Result<MetaPersistida, rusqlite::Error> {
+        let nombre = meta.nombre.trim().to_string();
+        let divisa = meta.divisa.trim().to_ascii_uppercase();
+        let fecha_str = meta.fecha_objetivo.format("%Y-%m-%d").to_string();
+
+        self.conn.execute(
+            "INSERT INTO metas (nombre, objetivo_centimos, ahorrado_centimos, divisa, fecha_objetivo)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(nombre) DO UPDATE SET
+               objetivo_centimos = excluded.objetivo_centimos,
+               ahorrado_centimos = excluded.ahorrado_centimos,
+               divisa = excluded.divisa,
+               fecha_objetivo = excluded.fecha_objetivo",
+            params![
+                nombre,
+                meta.objetivo.centimos(),
+                meta.ahorrado.centimos(),
+                divisa,
+                fecha_str
+            ],
+        )?;
+
+        self.conn.query_row(
+            "SELECT id, nombre, objetivo_centimos, ahorrado_centimos, divisa, fecha_objetivo
+             FROM metas WHERE nombre = ?1",
+            params![nombre],
+            Self::mapear_meta,
+        )
+    }
+
+    fn mapear_meta(row: &rusqlite::Row<'_>) -> Result<MetaPersistida, rusqlite::Error> {
+        let fecha_txt: String = row.get(5)?;
+        let fecha_objetivo = NaiveDate::parse_from_str(&fecha_txt, "%Y-%m-%d").map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(err))
+        })?;
+
+        Ok(MetaPersistida {
+            id: row.get(0)?,
+            meta: Meta {
+                nombre: row.get(1)?,
+                objetivo: Dinero::desde_centimos(row.get(2)?),
+                ahorrado: Dinero::desde_centimos(row.get(3)?),
+                divisa: row.get(4)?,
+                fecha_objetivo,
+            },
+        })
     }
 
     fn mapear_movimiento(row: &rusqlite::Row<'_>) -> Result<MovimientoPersistido, rusqlite::Error> {

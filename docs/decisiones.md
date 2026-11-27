@@ -87,3 +87,18 @@ Cada decisión incluye contexto, alternativas descartadas, decisión adoptada y 
   - *Motor `regex`:* Sobreingeniería para nombres de comercios personales; añade compilación y posibles errores de sintaxis al editar reglas.
   - *Añadir `id: Option<i64>` en `nucleo::Movimiento`:* Acoplaría el dominio puro a detalles de SQLite.
 - **Consecuencias:** Cero dependencias nuevas, reglas predecibles y editables en caliente, y aprendizaje automático de correcciones manuales en futuras importaciones.
+
+---
+
+## 0006 - Recurrentes mensuales y proyección de metas en aritmética entera (Hito 5)
+- **Fecha:** 2026-11-27
+- **Estado:** Aceptada
+- **Contexto:** El Hito 5 añade detección de gastos/ingresos recurrentes y metas de ahorro con proyección temporal ("llegas a la meta en N meses").
+- **Decisión:**
+  - Detectar recurrentes mensuales exigiendo ≥ 2 ocurrencias con intervalos de 25 a 35 días (cubre meses de 28/29/30/31 días y desplazamientos de fin de semana) y variación de importe ≤ 10% respecto a la media en aritmética entera.
+  - Calcular proyecciones de metas en céntimos con división entera techo (`ceil`) y `NaiveDate::checked_add_months`, inyectando `hoy: NaiveDate` en `nucleo` para pruebas deterministas y leyendo `SystemTime` en `servidor` sin activar la feature `clock` de `chrono`.
+  - Migración SQLite `user_version` v2 → v3 añadiendo la tabla `metas` con upsert por `nombre`.
+- **Alternativas descartadas:**
+  - *Detección de periodicidades arbitrarias o clustering:* Complejidad innecesaria cuando casi todos los recibos y suscripciones personales son mensuales.
+  - *Cálculo con `f64` para meses/aportaciones:* Rompe la invariante de precisión entera y puede infraestimar cuotas mensuales.
+- **Consecuencias:** Cero dependencias nuevas, cálculos exactos y explicables, y comportamiento probado en años bisiestos y meses de 28/29/30/31 días.

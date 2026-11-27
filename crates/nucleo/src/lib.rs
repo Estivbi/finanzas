@@ -5,7 +5,9 @@
 //! determinista y rápida sin levantar servidor ni base de datos.
 
 pub mod importadores;
+pub mod metas;
 pub mod modelo;
+pub mod recurrentes;
 pub mod reglas;
 pub mod resumen;
 
