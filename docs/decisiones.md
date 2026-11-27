@@ -37,3 +37,19 @@ Cada decisión incluye contexto, alternativas descartadas, decisión adoptada y 
   - *`sha2`/`blake3`:* Dependencia innecesaria cuando la clave canónica ya es única, legible en tests y válida como índice `UNIQUE` en SQLite.
   - *`thiserror` y `clap` en Hito 1:* Añaden proc-macros y tiempo de compilación para un único tipo de error y un único argumento posicional opcional.
 - **Consecuencias:** Núcleo determinista, sin `unwrap()` en el parseo de entrada, errores libres de datos sensibles y compilación rápida (~1 s).
+
+---
+
+## 0003 - Importadores BBVA y Trade Republic, formato europeo y aplazamiento de xlsx/PDF
+- **Fecha:** 2026-11-27
+- **Estado:** Aceptada
+- **Contexto:** El Hito 2 unifica los tres bancos (`Revolut`, `BBVA`, `Trade Republic`) en un mismo modelo `Movimiento` antes de contar con exportaciones reales anonimizadas de Carol.
+- **Decisión:**
+  - Añadir `Dinero::parsear_europeo` validando estrictamente grupos de 3 dígitos tras cada `.` de miles antes de delegar en `parsear_decimal(..., ',')`.
+  - En `ImportadorBbva`, localizar dinámicamente la línea de cabecera saltando líneas previas de metadatos y conservando el número de línea físico real del archivo para `ErrorFila`.
+  - En `ImportadorTradeRepublic`, usar plantilla CSV estándar (`Date,Type,Description,Amount,Currency`) con `cuenta = "Efectivo"` y cabeceras centralizadas en constantes.
+  - Mantener cero dependencias nuevas en este hito.
+- **Alternativas descartadas:**
+  - *Eliminar `.` sin validar agrupación de miles:* Corrompería en silencio un importe anglosajón (`-18.90` -> `-189000` céntimos).
+  - *Añadir `calamine` (`.xlsx`) o extractor PDF de antemano:* Sobreingeniería especulativa mientras no se confirmen los formatos reales de exportación.
+- **Consecuencias:** Los tres bancos comparten el mismo modelo, deduplicación y suite de tests sin añadir peso de compilación; adaptar cabeceras reales o añadir un lector `.xlsx` después queda encapsulado en cada importador.
