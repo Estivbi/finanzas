@@ -18,10 +18,10 @@ use nucleo::importadores::bbva::ImportadorBbva;
 use nucleo::importadores::revolut::ImportadorRevolut;
 use nucleo::importadores::trade_republic::ImportadorTradeRepublic;
 use nucleo::metas::{Meta, ProyeccionMeta, ahorro_mensual_medio, proyectar_meta};
-use nucleo::modelo::{Banco, Dinero, ErrorFila};
+use nucleo::modelo::{Banco, Dinero, ErrorFila, TipoMovimiento};
 use nucleo::recurrentes::{AnalisisRecurrentes, analizar_recurrentes};
 use nucleo::reglas::{PRIORIDAD_USUARIO, aplicar_reglas};
-use nucleo::resumen::{Resumen, calcular_resumen};
+use nucleo::resumen::{CapacidadMensual, Resumen, calcular_capacidad_mensual, calcular_resumen};
 use nucleo::sugerencias::{Sugerencia, generar_sugerencias};
 use serde::{Deserialize, Serialize};
 
@@ -57,12 +57,26 @@ struct QueryMovimientos {
     desde: Option<NaiveDate>,
     hasta: Option<NaiveDate>,
     categoria: Option<String>,
+    tipo: Option<TipoMovimiento>,
 }
 
 #[derive(Deserialize)]
 struct QueryResumen {
     desde: Option<NaiveDate>,
     hasta: Option<NaiveDate>,
+    fecha: Option<NaiveDate>,
+}
+
+#[derive(Serialize)]
+struct RespuestaResumen {
+    #[serde(flatten)]
+    resumen: Resumen,
+    capacidad_mensual: Vec<CapacidadMensual>,
+}
+
+#[derive(Deserialize)]
+struct CuerpoActualizarTipo {
+    tipo: TipoMovimiento,
 }
 
 #[derive(Deserialize)]
@@ -153,6 +167,7 @@ pub fn router(almacen: Almacen) -> Router {
         )
         .route("/movimientos", get(listar_movimientos))
         .route("/movimientos/{id}/categoria", patch(corregir_categoria))
+        .route("/movimientos/{id}/tipo", patch(actualizar_tipo))
         .route("/resumen", get(obtener_resumen))
         .route("/reglas", get(listar_reglas).post(crear_regla))
         .route("/recurrentes", get(obtener_recurrentes))
@@ -222,6 +237,7 @@ async fn listar_movimientos(
         desde: query.desde,
         hasta: query.hasta,
         categoria: query.categoria,
+        tipo: query.tipo,
     };
 
     let movimientos = {
@@ -240,27 +256,69 @@ async fn listar_movimientos(
 async fn obtener_resumen(
     State(estado): State<Estado>,
     Query(query): Query<QueryResumen>,
-) -> Result<Json<Resumen>, ErrorHttp> {
+) -> Result<Json<RespuestaResumen>, ErrorHttp> {
+    let hoy = query.fecha.unwrap_or_else(fecha_hoy_utc);
     let filtro = FiltroMovimientos {
         banco: None,
         desde: query.desde,
         hasta: query.hasta,
         categoria: None,
+        tipo: None,
     };
 
-    let persistidos = {
+    let (persistidos, metas_pers) = {
         let almacen = estado
             .lock()
             .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
-        almacen
+        let movs = almacen
             .listar_movimientos(&filtro)
-            .map_err(|_| error_interno("no se pudo calcular el resumen"))?
+            .map_err(|_| error_interno("no se pudo calcular el resumen"))?;
+        let metas = almacen
+            .listar_metas()
+            .map_err(|_| error_interno("no se pudieron consultar las metas"))?;
+        (movs, metas)
     };
 
     let movimientos: Vec<_> = persistidos.into_iter().map(|m| m.movimiento).collect();
+    let metas: Vec<_> = metas_pers.into_iter().map(|m| m.meta).collect();
     let resumen = calcular_resumen(&movimientos);
-    eprintln!("GET /resumen movimientos={}", resumen.total_movimientos);
-    Ok(Json(resumen))
+    let capacidad_mensual = calcular_capacidad_mensual(&movimientos, &metas, hoy);
+
+    eprintln!(
+        "GET /resumen movimientos={} operativos={}",
+        resumen.total_movimientos, resumen.movimientos_operativos
+    );
+    Ok(Json(RespuestaResumen {
+        resumen,
+        capacidad_mensual,
+    }))
+}
+
+async fn actualizar_tipo(
+    State(estado): State<Estado>,
+    Path(id): Path<i64>,
+    Json(cuerpo): Json<CuerpoActualizarTipo>,
+) -> Result<Json<MovimientoPersistido>, ErrorHttp> {
+    let actualizado = {
+        let mut almacen = estado
+            .lock()
+            .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
+        almacen
+            .actualizar_tipo_movimiento(id, cuerpo.tipo)
+            .map_err(|_| error_interno("no se pudo actualizar el tipo del movimiento"))?
+    };
+
+    let Some(mov) = actualizado else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(ErrorApi {
+                error: "movimiento no encontrado",
+            }),
+        ));
+    };
+
+    eprintln!("PATCH /movimientos/{id}/tipo tipo={}", cuerpo.tipo.codigo());
+    Ok(Json(mov))
 }
 
 async fn listar_reglas(
@@ -535,6 +593,7 @@ mod tests {
                 desde: None,
                 hasta: None,
                 categoria: Some("Restauración".to_string()),
+                tipo: None,
             }),
         )
         .await
@@ -577,29 +636,45 @@ mod tests {
                 desde: None,
                 hasta: None,
                 categoria: Some("Trabajo".to_string()),
+                tipo: None,
             }),
         )
         .await
         .expect("listar trabajo");
         assert_eq!(trabajo.len(), 2); // el corregido + el nuevo importado
 
-        // GET /resumen global incluye por_categoria
-        let Json(resumen) = obtener_resumen(
+        // GET /resumen global incluye por_categoria y capacidad_mensual
+        let Json(resp_resumen) = obtener_resumen(
             State(Arc::clone(&estado)),
             Query(QueryResumen {
                 desde: None,
                 hasta: None,
+                fecha: None,
             }),
         )
         .await
         .expect("obtener resumen");
-        assert_eq!(resumen.total_movimientos, 17);
+        assert_eq!(resp_resumen.resumen.total_movimientos, 17);
         assert!(
-            resumen
+            resp_resumen
+                .resumen
                 .por_categoria
                 .iter()
                 .any(|c| c.categoria == "Trabajo")
         );
+        assert!(!resp_resumen.capacidad_mensual.is_empty());
+
+        // Reclasificar un movimiento a Extraordinario y comprobar exclusión
+        let Json(act_tipo) = actualizar_tipo(
+            State(Arc::clone(&estado)),
+            Path(id_cafe),
+            Json(CuerpoActualizarTipo {
+                tipo: TipoMovimiento::Extraordinario,
+            }),
+        )
+        .await
+        .expect("actualizar tipo");
+        assert_eq!(act_tipo.movimiento.tipo, TipoMovimiento::Extraordinario);
 
         // Crear meta "Coche" y verificar proyección al ritmo actual
         let hoy = NaiveDate::from_ymd_opt(2026, 3, 1).expect("fecha");

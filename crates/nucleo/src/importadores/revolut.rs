@@ -208,6 +208,7 @@ impl Importador for ImportadorRevolut {
                 divisa,
                 concepto,
                 categoria: None,
+                tipo: crate::modelo::TipoMovimiento::Operativo,
                 huella: String::new(),
             });
         }

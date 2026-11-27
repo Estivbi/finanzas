@@ -147,3 +147,19 @@ Cada decisión incluye contexto, alternativas descartadas, decisión adoptada y 
   - *Conversión manual a CSV o invocación a `pdftotext` externo:* Rompería la experiencia de binario autocontenido.
   - *Cambiar el contrato HTTP a `multipart/form-data`:* Innecesario cuando el endpoint ya recibe `Bytes` raw y los formatos se distinguen de forma inequívoca por sus magic bytes.
 - **Consecuencias:** La web y `curl --data-binary` aceptan `.csv`, `.xlsx` y `.pdf` de forma transparente sin cambiar endpoints ni dependencias del sistema.
+
+---
+
+## 0010 - Mapa financiero real (`TipoMovimiento` y capacidad mensual libre)
+- **Fecha:** 2026-11-27
+- **Estado:** Aceptada
+- **Contexto:** Sumar todos los movimientos bancarios sin distinguir naturaleza inflaba ingresos/gastos reales con préstamos, traspasos entre bancos propios y compraventas de acciones (`Buy trade`/`Sell trade`).
+- **Decisión:**
+  - Introducir `TipoMovimiento` (`operativo`, `traspaso`, `inversion`, `extraordinario`) en `nucleo::modelo`, con inferencia inicial en `reglas::inferir_tipo_movimiento` y reclasificación manual en 1 clic vía `PATCH /movimientos/{id}/tipo`.
+  - Restringir ingresos reales, gastos reales, tasa de ahorro, recurrentes, ahorro medio de metas y sugerencias exclusivamente a `Operativo`, mostrando `excluidos` aparte.
+  - Calcular `CapacidadMensual` en céntimos enteros (`ingresos_medios - gastos_fijos - aportacion_metas = margen_libre_mensual`).
+  - Migración SQLite `user_version` v3 → v4 con clasificación retroactiva de los movimientos ya existentes.
+- **Alternativas descartadas:**
+  - *Borrar movimientos no operativos:* Perdería trazabilidad y rompería la deduplicación idempotente al reimportar.
+  - *Categorías mágicas como filtro de exclusión:* Mezclaría clasificación de gasto con naturaleza contable del flujo.
+- **Consecuencias:** La foto mensual refleja con exactitud cuánto se gana, cuánto se gasta y qué margen libre queda cada mes, manteniendo cero dependencias nuevas.

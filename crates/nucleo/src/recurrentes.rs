@@ -12,7 +12,7 @@ use chrono::NaiveDate;
 use serde::Serialize;
 
 use crate::importadores::normalizar_concepto;
-use crate::modelo::{Dinero, Movimiento};
+use crate::modelo::{Dinero, Movimiento, TipoMovimiento};
 
 const MIN_DIAS_MENSUAL: i64 = 25;
 const MAX_DIAS_MENSUAL: i64 = 35;
@@ -91,6 +91,9 @@ pub fn analizar_recurrentes(movimientos: &[Movimiento]) -> AnalisisRecurrentes {
     let mut grupos: BTreeMap<(String, String, bool), Vec<(NaiveDate, i64)>> = BTreeMap::new();
 
     for mov in movimientos {
+        if mov.tipo != TipoMovimiento::Operativo {
+            continue;
+        }
         let concepto_norm = normalizar_concepto(&mov.concepto);
         if concepto_norm.is_empty() {
             continue;
@@ -128,6 +131,9 @@ pub fn analizar_recurrentes(movimientos: &[Movimiento]) -> AnalisisRecurrentes {
 
     let mut por_divisa_map: BTreeMap<String, AcumuladorDivisa> = BTreeMap::new();
     for mov in movimientos {
+        if mov.tipo != TipoMovimiento::Operativo {
+            continue;
+        }
         let concepto_norm = normalizar_concepto(&mov.concepto);
         let es_ingreso = mov.importe.centimos() >= 0;
         let es_rec = claves_recurrentes.contains(&(concepto_norm, mov.divisa.clone(), es_ingreso));
@@ -177,6 +183,7 @@ mod tests {
             divisa: "EUR".to_string(),
             concepto: concepto.to_string(),
             categoria: None,
+            tipo: TipoMovimiento::Operativo,
             huella: String::new(),
         }
     }

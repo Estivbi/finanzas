@@ -1,7 +1,10 @@
 import { useState } from "react";
 import {
   ETIQUETA_BANCO,
+  ETIQUETA_TIPO,
   Movimiento,
+  TipoMovimiento,
+  actualizarTipoMovimiento,
   corregirCategoria,
   formatearDinero,
   obtenerMovimientos,
@@ -12,9 +15,17 @@ interface Props {
   onCambio: () => Promise<void>;
 }
 
+const TIPOS: TipoMovimiento[] = [
+  "operativo",
+  "traspaso",
+  "inversion",
+  "extraordinario",
+];
+
 export function VistaMovimientos({ movimientos, onCambio }: Props) {
   const [lista, setLista] = useState<Movimiento[]>(movimientos);
   const [banco, setBanco] = useState("");
+  const [tipoFiltro, setTipoFiltro] = useState("");
   const [categoria, setCategoria] = useState("");
   const [desde, setDesde] = useState("");
   const [hasta, setHasta] = useState("");
@@ -30,6 +41,7 @@ export function VistaMovimientos({ movimientos, onCambio }: Props) {
     try {
       const filtrados = await obtenerMovimientos({
         banco: banco || undefined,
+        tipo: tipoFiltro || undefined,
         categoria: categoria.trim() || undefined,
         desde: desde || undefined,
         hasta: hasta || undefined,
@@ -58,9 +70,29 @@ export function VistaMovimientos({ movimientos, onCambio }: Props) {
     }
   }
 
+  async function cambiarTipo(id: number, nuevoTipo: TipoMovimiento) {
+    setError(null);
+    setMensaje(null);
+    try {
+      const actualizado = await actualizarTipoMovimiento(id, nuevoTipo);
+      setLista((prev) => prev.map((m) => (m.id === id ? actualizado : m)));
+      setMensaje(
+        `Movimiento marcado como "${ETIQUETA_TIPO[nuevoTipo]}". Resumen recalculado.`
+      );
+      await onCambio();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error al cambiar tipo");
+    }
+  }
+
   return (
     <section className="card">
       <h2>Movimientos</h2>
+      <p className="vacio">
+        Marca préstamos o compras puntuales como <strong>Extraordinario</strong>{" "}
+        y movimientos entre tus cuentas como <strong>Traspaso</strong> para que
+        no distorsionen tu resumen mensual.
+      </p>
 
       <form className="fila-form" onSubmit={aplicarFiltros}>
         <label className="campo">
@@ -70,6 +102,20 @@ export function VistaMovimientos({ movimientos, onCambio }: Props) {
             <option value="revolut">Revolut</option>
             <option value="bbva">BBVA</option>
             <option value="trade_republic">Trade Republic</option>
+          </select>
+        </label>
+        <label className="campo">
+          Tipo
+          <select
+            value={tipoFiltro}
+            onChange={(e) => setTipoFiltro(e.target.value)}
+          >
+            <option value="">Todos</option>
+            {TIPOS.map((t) => (
+              <option key={t} value={t}>
+                {ETIQUETA_TIPO[t]}
+              </option>
+            ))}
           </select>
         </label>
         <label className="campo">
@@ -115,6 +161,7 @@ export function VistaMovimientos({ movimientos, onCambio }: Props) {
                 <th>Fecha</th>
                 <th>Banco</th>
                 <th>Concepto</th>
+                <th>Tipo</th>
                 <th>Categoría</th>
                 <th className="num">Importe</th>
               </tr>
@@ -125,6 +172,21 @@ export function VistaMovimientos({ movimientos, onCambio }: Props) {
                   <td>{m.fecha}</td>
                   <td>{ETIQUETA_BANCO[m.banco]}</td>
                   <td>{m.concepto}</td>
+                  <td>
+                    <select
+                      aria-label={`Tipo de movimiento ${m.id}`}
+                      value={m.tipo}
+                      onChange={(e) =>
+                        void cambiarTipo(m.id, e.target.value as TipoMovimiento)
+                      }
+                    >
+                      {TIPOS.map((t) => (
+                        <option key={t} value={t}>
+                          {ETIQUETA_TIPO[t]}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
                   <td>
                     {editandoId === m.id ? (
                       <div className="fila-form" style={{ marginBottom: 0 }}>

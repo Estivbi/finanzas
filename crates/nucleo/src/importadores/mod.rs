@@ -99,6 +99,7 @@ mod tests {
             divisa: "EUR".to_string(),
             concepto: concepto.to_string(),
             categoria: None,
+            tipo: crate::modelo::TipoMovimiento::Operativo,
             huella: String::new(),
         }
     }

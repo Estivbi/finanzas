@@ -9,9 +9,10 @@ use std::path::Path;
 use chrono::NaiveDate;
 use nucleo::importadores::normalizar_concepto;
 use nucleo::metas::Meta;
-use nucleo::modelo::{Banco, Dinero, Movimiento};
+use nucleo::modelo::{Banco, Dinero, Movimiento, TipoMovimiento};
 use nucleo::reglas::{
-    PRIORIDAD_CORRECCION_MANUAL, ReglaCategoria, categorizar_concepto, reglas_por_defecto,
+    PRIORIDAD_CORRECCION_MANUAL, ReglaCategoria, categorizar_concepto, inferir_tipo_movimiento,
+    reglas_por_defecto,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -60,6 +61,7 @@ pub struct FiltroMovimientos {
     pub desde: Option<NaiveDate>,
     pub hasta: Option<NaiveDate>,
     pub categoria: Option<String>,
+    pub tipo: Option<TipoMovimiento>,
 }
 
 /// Almacén SQLite de movimientos y reglas financieras.
@@ -156,6 +158,33 @@ impl Almacen {
             )?;
             tx.pragma_update(None, "user_version", 3)?;
             tx.commit()?;
+            version = 3;
+        }
+
+        if version < 4 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(
+                "ALTER TABLE movimientos ADD COLUMN tipo TEXT NOT NULL DEFAULT 'operativo';",
+            )?;
+
+            // Clasificar automáticamente movimientos ya importados (inversiones, préstamos, traspasos).
+            {
+                let mut sel = tx.prepare("SELECT id, concepto FROM movimientos")?;
+                let filas: Vec<(i64, String)> = sel
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<_, _>>()?;
+
+                let mut upd = tx.prepare("UPDATE movimientos SET tipo = ?1 WHERE id = ?2")?;
+                for (id, concepto) in filas {
+                    let tipo = inferir_tipo_movimiento(&concepto);
+                    if tipo != TipoMovimiento::Operativo {
+                        upd.execute(params![tipo.codigo(), id])?;
+                    }
+                }
+            }
+
+            tx.pragma_update(None, "user_version", 4)?;
+            tx.commit()?;
         }
 
         Ok(())
@@ -174,8 +203,8 @@ impl Almacen {
         {
             let mut stmt = tx.prepare(
                 "INSERT OR IGNORE INTO movimientos
-                 (banco, cuenta, fecha, importe_centimos, comision_centimos, divisa, concepto, categoria, huella)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 (banco, cuenta, fecha, importe_centimos, comision_centimos, divisa, concepto, categoria, tipo, huella)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )?;
 
             for mov in movimientos {
@@ -188,6 +217,7 @@ impl Almacen {
                     mov.divisa,
                     mov.concepto,
                     mov.categoria,
+                    mov.tipo.codigo(),
                     mov.huella,
                 ])?;
                 if filas == 1 {
@@ -212,19 +242,21 @@ impl Almacen {
         let desde_str = filtro.desde.map(|d| d.format("%Y-%m-%d").to_string());
         let hasta_str = filtro.hasta.map(|d| d.format("%Y-%m-%d").to_string());
         let categoria_filtro = filtro.categoria.as_deref();
+        let tipo_cod = filtro.tipo.map(TipoMovimiento::codigo);
 
         let mut stmt = self.conn.prepare(
-            "SELECT id, banco, cuenta, fecha, importe_centimos, comision_centimos, divisa, concepto, categoria, huella
+            "SELECT id, banco, cuenta, fecha, importe_centimos, comision_centimos, divisa, concepto, categoria, tipo, huella
              FROM movimientos
              WHERE (?1 IS NULL OR banco = ?1)
                AND (?2 IS NULL OR fecha >= ?2)
                AND (?3 IS NULL OR fecha <= ?3)
                AND (?4 IS NULL OR categoria = ?4)
+               AND (?5 IS NULL OR tipo = ?5)
              ORDER BY fecha DESC, id DESC",
         )?;
 
         let filas = stmt.query_map(
-            params![banco_cod, desde_str, hasta_str, categoria_filtro],
+            params![banco_cod, desde_str, hasta_str, categoria_filtro, tipo_cod],
             Self::mapear_movimiento,
         )?;
 
@@ -360,7 +392,7 @@ impl Almacen {
         }
 
         let actualizado = tx.query_row(
-            "SELECT id, banco, cuenta, fecha, importe_centimos, comision_centimos, divisa, concepto, categoria, huella
+            "SELECT id, banco, cuenta, fecha, importe_centimos, comision_centimos, divisa, concepto, categoria, tipo, huella
              FROM movimientos WHERE id = ?1",
             params![id],
             Self::mapear_movimiento,
@@ -368,6 +400,30 @@ impl Almacen {
 
         tx.commit()?;
         Ok(Some(actualizado))
+    }
+
+    /// Reclasifica el tipo financiero de un movimiento por `id`.
+    pub fn actualizar_tipo_movimiento(
+        &mut self,
+        id: i64,
+        tipo: TipoMovimiento,
+    ) -> Result<Option<MovimientoPersistido>, rusqlite::Error> {
+        let filas = self.conn.execute(
+            "UPDATE movimientos SET tipo = ?1 WHERE id = ?2",
+            params![tipo.codigo(), id],
+        )?;
+        if filas == 0 {
+            return Ok(None);
+        }
+
+        self.conn
+            .query_row(
+                "SELECT id, banco, cuenta, fecha, importe_centimos, comision_centimos, divisa, concepto, categoria, tipo, huella
+                 FROM movimientos WHERE id = ?1",
+                params![id],
+                Self::mapear_movimiento,
+            )
+            .optional()
     }
 
     /// Lista todas las metas guardadas ordenadas por fecha objetivo ascendente.
@@ -460,6 +516,9 @@ impl Almacen {
             rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(err))
         })?;
 
+        let tipo_txt: String = row.get(9)?;
+        let tipo = TipoMovimiento::desde_codigo(&tipo_txt).unwrap_or(TipoMovimiento::Operativo);
+
         Ok(MovimientoPersistido {
             id: row.get(0)?,
             movimiento: Movimiento {
@@ -471,7 +530,8 @@ impl Almacen {
                 divisa: row.get(6)?,
                 concepto: row.get(7)?,
                 categoria: row.get(8)?,
-                huella: row.get(9)?,
+                tipo,
+                huella: row.get(10)?,
             },
         })
     }
@@ -497,6 +557,7 @@ mod tests {
             divisa: "EUR".to_string(),
             concepto: concepto.to_string(),
             categoria: None,
+            tipo: TipoMovimiento::Operativo,
             huella: huella.to_string(),
         }
     }

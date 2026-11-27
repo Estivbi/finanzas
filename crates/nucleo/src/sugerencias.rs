@@ -10,7 +10,7 @@ use chrono::{Datelike, NaiveDate};
 use serde::Serialize;
 
 use crate::metas::{EstadoMeta, Meta, ahorro_mensual_medio, proyectar_meta};
-use crate::modelo::{Dinero, Movimiento};
+use crate::modelo::{Dinero, Movimiento, TipoMovimiento};
 use crate::recurrentes::analizar_recurrentes;
 use crate::resumen::SIN_CATEGORIA;
 
@@ -63,6 +63,9 @@ fn sugerencias_desvio_categorias(movimientos: &[Movimiento]) -> Vec<Sugerencia> 
     let mut gastos_por_mes: BTreeMap<(String, String, Mes), i64> = BTreeMap::new();
 
     for mov in movimientos {
+        if mov.tipo != TipoMovimiento::Operativo {
+            continue;
+        }
         let mes = (mov.fecha.year(), mov.fecha.month());
         ultimo_mes_por_divisa
             .entry(mov.divisa.clone())
@@ -297,6 +300,7 @@ mod tests {
             divisa: "EUR".to_string(),
             concepto: concepto.to_string(),
             categoria: categoria.map(str::to_string),
+            tipo: TipoMovimiento::Operativo,
             huella: String::new(),
         }
     }

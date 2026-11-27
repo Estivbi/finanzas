@@ -143,6 +143,7 @@ fn importar_csv(bytes: &[u8]) -> ResultadoImportacion {
             divisa,
             concepto,
             categoria: None,
+            tipo: crate::modelo::TipoMovimiento::Operativo,
             huella: String::new(),
         });
     }
@@ -378,6 +379,7 @@ fn parsear_texto_pdf(texto: &str) -> ResultadoImportacion {
             divisa: "EUR".to_string(),
             concepto,
             categoria: None,
+            tipo: crate::modelo::TipoMovimiento::Operativo,
             huella: String::new(),
         });
     }
