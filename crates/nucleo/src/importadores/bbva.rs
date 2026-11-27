@@ -275,6 +275,7 @@ fn importar_csv(bytes: &[u8]) -> ResultadoImportacion {
             divisa,
             concepto,
             categoria: None,
+            tipo: crate::modelo::TipoMovimiento::Operativo,
             huella: String::new(),
         });
     }
@@ -362,6 +363,7 @@ fn procesar_filas_xlsx(filas: &[Vec<Data>], fila_inicial: usize) -> ResultadoImp
             divisa,
             concepto,
             categoria: None,
+            tipo: crate::modelo::TipoMovimiento::Operativo,
             huella: String::new(),
         });
     }

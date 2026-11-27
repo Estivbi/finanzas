@@ -186,6 +186,44 @@ impl fmt::Display for Banco {
     }
 }
 
+/// Naturaleza financiera de un movimiento.
+///
+/// Solo `Operativo` entra en ingresos reales, gastos reales, tasa de ahorro,
+/// recurrentes, metas y sugerencias; el resto se muestra aparte para no
+/// distorsionar la foto mensual con préstamos, traspasos o compraventas.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TipoMovimiento {
+    #[default]
+    Operativo,
+    Traspaso,
+    Inversion,
+    Extraordinario,
+}
+
+impl TipoMovimiento {
+    pub const fn codigo(self) -> &'static str {
+        match self {
+            Self::Operativo => "operativo",
+            Self::Traspaso => "traspaso",
+            Self::Inversion => "inversion",
+            Self::Extraordinario => "extraordinario",
+        }
+    }
+
+    pub fn desde_codigo(codigo: &str) -> Option<Self> {
+        match codigo {
+            "operativo" => Some(Self::Operativo),
+            "traspaso" => Some(Self::Traspaso),
+            "inversion" => Some(Self::Inversion),
+            "extraordinario" => Some(Self::Extraordinario),
+            _ => None,
+        }
+    }
+}
+
 /// Movimiento bancario normalizado a un modelo común para todos los bancos.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Movimiento {
@@ -197,6 +235,7 @@ pub struct Movimiento {
     pub divisa: String,
     pub concepto: String,
     pub categoria: Option<String>,
+    pub tipo: TipoMovimiento,
     /// Clave determinista para deduplicación idempotente entre importaciones.
     pub huella: String,
 }

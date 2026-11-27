@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use chrono::{Datelike, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 
-use crate::modelo::{Dinero, Movimiento};
+use crate::modelo::{Dinero, Movimiento, TipoMovimiento};
 
 /// Meta de ahorro definida por el usuario (p. ej. compra de un coche).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +65,7 @@ pub fn ahorro_mensual_medio(movimientos: &[Movimiento], divisa: &str) -> Dinero 
     let mut neto_por_mes: BTreeMap<(i32, u32), i128> = BTreeMap::new();
 
     for mov in movimientos {
-        if mov.divisa.eq_ignore_ascii_case(divisa) {
+        if mov.tipo == TipoMovimiento::Operativo && mov.divisa.eq_ignore_ascii_case(divisa) {
             let clave = (mov.fecha.year(), mov.fecha.month());
             *neto_por_mes.entry(clave).or_insert(0) += i128::from(mov.importe.centimos());
         }
@@ -224,6 +224,7 @@ mod tests {
                 divisa: "EUR".to_string(),
                 concepto: "Nomina".to_string(),
                 categoria: None,
+                tipo: TipoMovimiento::Operativo,
                 huella: "1".to_string(),
             },
             Movimiento {
@@ -235,6 +236,7 @@ mod tests {
                 divisa: "EUR".to_string(),
                 concepto: "Gastos".to_string(),
                 categoria: None,
+                tipo: TipoMovimiento::Operativo,
                 huella: "2".to_string(),
             },
             Movimiento {
@@ -246,6 +248,7 @@ mod tests {
                 divisa: "EUR".to_string(),
                 concepto: "Extra".to_string(),
                 categoria: None,
+                tipo: TipoMovimiento::Operativo,
                 huella: "3".to_string(),
             },
             // USD no debe entrar en el cálculo de EUR
@@ -258,6 +261,7 @@ mod tests {
                 divisa: "USD".to_string(),
                 concepto: "Viaje".to_string(),
                 categoria: None,
+                tipo: TipoMovimiento::Operativo,
                 huella: "4".to_string(),
             },
         ];

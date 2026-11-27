@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::importadores::normalizar_concepto;
-use crate::modelo::Movimiento;
+use crate::modelo::{Movimiento, TipoMovimiento};
 
 /// Prioridad asignada a reglas generadas automáticamente por corrección manual.
 pub const PRIORIDAD_CORRECCION_MANUAL: i32 = 100;
@@ -53,11 +53,37 @@ pub fn categorizar_concepto(concepto: &str, reglas: &[ReglaCategoria]) -> Option
         .map(|(_, _, cat)| cat.to_string())
 }
 
-/// Asigna categoría a cada movimiento que aún no tenga una (`categoria.is_none()`).
+/// Infiere la naturaleza financiera inicial de un movimiento a partir de su concepto.
+///
+/// Permite separar automáticamente inversiones (`buy trade` / `sell trade`),
+/// préstamos (`prestamo`) y traspasos internos claros (`revolut**`, `traspaso`,
+/// `cambio a `) sin impedir que el usuario reclasifique cualquier fila en 1 clic.
+pub fn inferir_tipo_movimiento(concepto: &str) -> TipoMovimiento {
+    let norm = normalizar_concepto(concepto);
+
+    if norm.contains("buy trade") || norm.contains("sell trade") {
+        return TipoMovimiento::Inversion;
+    }
+
+    if norm.contains("prestamo") || norm.contains("préstamo") {
+        return TipoMovimiento::Extraordinario;
+    }
+
+    if norm.contains("revolut**") || norm.contains("traspaso") || norm.starts_with("cambio a ") {
+        return TipoMovimiento::Traspaso;
+    }
+
+    TipoMovimiento::Operativo
+}
+
+/// Asigna categoría (cuando aún es `None`) y tipo inicial inferido a cada movimiento.
 pub fn aplicar_reglas(movimientos: &mut [Movimiento], reglas: &[ReglaCategoria]) {
     for mov in movimientos {
         if mov.categoria.is_none() {
             mov.categoria = categorizar_concepto(&mov.concepto, reglas);
+        }
+        if mov.tipo == TipoMovimiento::Operativo {
+            mov.tipo = inferir_tipo_movimiento(&mov.concepto);
         }
     }
 }
@@ -133,6 +159,7 @@ mod tests {
                 divisa: "EUR".to_string(),
                 concepto: "Cafeteria Sol".to_string(),
                 categoria: Some("Manual".to_string()),
+                tipo: TipoMovimiento::Operativo,
                 huella: "h1".to_string(),
             },
             Movimiento {
@@ -144,6 +171,7 @@ mod tests {
                 divisa: "EUR".to_string(),
                 concepto: "Supermercado Barrio".to_string(),
                 categoria: None,
+                tipo: TipoMovimiento::Operativo,
                 huella: "h2".to_string(),
             },
         ];
@@ -151,5 +179,29 @@ mod tests {
         aplicar_reglas(&mut movs, &reglas);
         assert_eq!(movs[0].categoria.as_deref(), Some("Manual"));
         assert_eq!(movs[1].categoria.as_deref(), Some("Alimentación"));
+    }
+
+    #[test]
+    fn infiere_tipo_inversion_extraordinario_traspaso_y_operativo() {
+        assert_eq!(
+            inferir_tipo_movimiento("Operar Buy trade XX001 EMPRESA"),
+            TipoMovimiento::Inversion
+        );
+        assert_eq!(
+            inferir_tipo_movimiento("Operar Sell trade XX001 EMPRESA"),
+            TipoMovimiento::Inversion
+        );
+        assert_eq!(
+            inferir_tipo_movimiento("Abono Préstamo Coche"),
+            TipoMovimiento::Extraordinario
+        );
+        assert_eq!(
+            inferir_tipo_movimiento("Transacción con tarjeta Revolut**1234*"),
+            TipoMovimiento::Traspaso
+        );
+        assert_eq!(
+            inferir_tipo_movimiento("Supermercado Barrio"),
+            TipoMovimiento::Operativo
+        );
     }
 }

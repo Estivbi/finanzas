@@ -2,6 +2,18 @@
 // Todos los importes llegan y se envían como enteros en céntimos.
 
 export type Banco = "revolut" | "bbva" | "trade_republic";
+export type TipoMovimiento =
+  | "operativo"
+  | "traspaso"
+  | "inversion"
+  | "extraordinario";
+
+export const ETIQUETA_TIPO: Record<TipoMovimiento, string> = {
+  operativo: "Operativo",
+  traspaso: "Traspaso",
+  inversion: "Inversión",
+  extraordinario: "Extraordinario",
+};
 
 export interface Movimiento {
   id: number;
@@ -13,6 +25,7 @@ export interface Movimiento {
   divisa: string;
   concepto: string;
   categoria: string | null;
+  tipo: TipoMovimiento;
   huella: string;
 }
 
@@ -56,11 +69,33 @@ export interface ResumenCategoria {
   movimientos: number;
 }
 
+export interface ResumenExcluidos {
+  tipo: TipoMovimiento;
+  divisa: string;
+  entradas: number;
+  salidas: number;
+  neto: number;
+  movimientos: number;
+}
+
+export interface CapacidadMensual {
+  divisa: string;
+  meses_analizados: number;
+  ingresos_medios_mensuales: number;
+  gastos_fijos_mensuales: number;
+  gastos_variables_medios_mensuales: number;
+  aportacion_metas_mensual: number;
+  margen_libre_mensual: number;
+}
+
 export interface Resumen {
   total_movimientos: number;
+  movimientos_operativos: number;
   por_divisa: ResumenDivisa[];
   por_banco: ResumenBanco[];
   por_categoria: ResumenCategoria[];
+  excluidos: ResumenExcluidos[];
+  capacidad_mensual: CapacidadMensual[];
 }
 
 export interface Recurrente {
@@ -190,16 +225,29 @@ export function importarArchivo(
 export function obtenerMovimientos(filtros?: {
   banco?: string;
   categoria?: string;
+  tipo?: string;
   desde?: string;
   hasta?: string;
 }): Promise<Movimiento[]> {
   const params = new URLSearchParams();
   if (filtros?.banco) params.set("banco", filtros.banco);
   if (filtros?.categoria) params.set("categoria", filtros.categoria);
+  if (filtros?.tipo) params.set("tipo", filtros.tipo);
   if (filtros?.desde) params.set("desde", filtros.desde);
   if (filtros?.hasta) params.set("hasta", filtros.hasta);
   const qs = params.toString();
   return pedirJson<Movimiento[]>(qs ? `/movimientos?${qs}` : "/movimientos");
+}
+
+export function actualizarTipoMovimiento(
+  id: number,
+  tipo: TipoMovimiento
+): Promise<Movimiento> {
+  return pedirJson<Movimiento>(`/movimientos/${id}/tipo`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tipo }),
+  });
 }
 
 export function corregirCategoria(

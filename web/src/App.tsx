@@ -109,7 +109,11 @@ export function App() {
 
       <main>
         {pestana === "resumen" && (
-          <VistaResumen resumen={resumen} recurrentes={recurrentes} />
+          <VistaResumen
+            key={`${resumen?.total_movimientos ?? 0}-${resumen?.movimientos_operativos ?? 0}`}
+            resumen={resumen}
+            recurrentes={recurrentes}
+          />
         )}
         {pestana === "movimientos" && (
           <VistaMovimientos

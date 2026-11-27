@@ -1,8 +1,11 @@
+import { useState } from "react";
 import {
   AnalisisRecurrentes,
   ETIQUETA_BANCO,
+  ETIQUETA_TIPO,
   Resumen,
   formatearDinero,
+  obtenerResumen,
 } from "../api";
 
 interface Props {
@@ -10,14 +13,45 @@ interface Props {
   recurrentes: AnalisisRecurrentes | null;
 }
 
-export function VistaResumen({ resumen, recurrentes }: Props) {
+function rangoDeMes(mesIso: string): { desde: string; hasta: string } | null {
+  const partes = mesIso.split("-");
+  if (partes.length !== 2) return null;
+  const anio = Number.parseInt(partes[0], 10);
+  const mes = Number.parseInt(partes[1], 10);
+  if (!Number.isFinite(anio) || !Number.isFinite(mes)) return null;
+  const ultimoDia = new Date(anio, mes, 0).getDate();
+  return {
+    desde: `${partes[0]}-${partes[1]}-01`,
+    hasta: `${partes[0]}-${partes[1]}-${String(ultimoDia).padStart(2, "0")}`,
+  };
+}
+
+export function VistaResumen({ resumen: resumenInicial, recurrentes }: Props) {
+  const [resumen, setResumen] = useState<Resumen | null>(resumenInicial);
+  const [mesFiltro, setMesFiltro] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  async function cambiarMes(valor: string) {
+    setMesFiltro(valor);
+    setError(null);
+    try {
+      const rango = valor ? rangoDeMes(valor) : null;
+      const nuevo = await obtenerResumen(rango ?? undefined);
+      setResumen(nuevo);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Error al filtrar el periodo"
+      );
+    }
+  }
+
   if (!resumen || resumen.total_movimientos === 0) {
     return (
       <section className="card">
         <h2>Resumen</h2>
         <p className="vacio">
           Todavía no hay movimientos importados. Ve a la pestaña{" "}
-          <strong>Importar</strong> para cargar tu primer CSV.
+          <strong>Importar</strong> para cargar tus extractos.
         </p>
       </section>
     );
@@ -33,43 +67,145 @@ export function VistaResumen({ resumen, recurrentes }: Props) {
 
   return (
     <>
-      {resumen.por_divisa.map((div) => (
-        <div key={div.divisa}>
-          <div className="grid-cards">
-            <div className="card">
-              <p className="kpi-etiqueta">Ingresos ({div.divisa})</p>
-              <p className="kpi-valor positivo">
-                {formatearDinero(div.ingresos, div.divisa)}
-              </p>
-            </div>
-            <div className="card">
-              <p className="kpi-etiqueta">Gastos ({div.divisa})</p>
-              <p className="kpi-valor negativo">
-                {formatearDinero(div.gastos, div.divisa)}
-              </p>
-            </div>
-            <div className="card">
-              <p className="kpi-etiqueta">Neto ({div.divisa})</p>
-              <p
-                className={`kpi-valor ${div.neto >= 0 ? "positivo" : "negativo"}`}
+      <section className="card">
+        <div
+          className="fila-form"
+          style={{ marginBottom: 0, justifyContent: "space-between" }}
+        >
+          <div>
+            <h2 style={{ marginBottom: "0.2rem" }}>Mapa financiero real</h2>
+            <p className="subtitulo">
+              Solo cuenta movimientos <strong>operativos</strong> (
+              {resumen.movimientos_operativos} de {resumen.total_movimientos}).
+              Préstamos, traspasos e inversiones van aparte.
+            </p>
+          </div>
+          <div className="fila-form" style={{ marginBottom: 0 }}>
+            <label className="campo">
+              Periodo (mes)
+              <input
+                type="month"
+                value={mesFiltro}
+                onChange={(e) => void cambiarMes(e.target.value)}
+              />
+            </label>
+            {mesFiltro && (
+              <button
+                type="button"
+                className="btn-sec"
+                onClick={() => void cambiarMes("")}
               >
-                {formatearDinero(div.neto, div.divisa)}
-              </p>
+                Ver todo
+              </button>
+            )}
+          </div>
+        </div>
+        {error && (
+          <div className="alerta error" style={{ marginTop: "0.75rem" }}>
+            {error}
+          </div>
+        )}
+      </section>
+
+      {resumen.capacidad_mensual.map((cap) => {
+        const sobrante =
+          cap.margen_libre_mensual - cap.gastos_variables_medios_mensuales;
+        return (
+          <section className="card" key={`cap-${cap.divisa}`}>
+            <h2>
+              ¿Qué me puedo permitir? ({cap.divisa} · media de{" "}
+              {cap.meses_analizados}{" "}
+              {cap.meses_analizados === 1 ? "mes" : "meses"})
+            </h2>
+            <div className="grid-cards" style={{ marginBottom: "0.5rem" }}>
+              <div>
+                <p className="kpi-etiqueta">Ingresos medios / mes</p>
+                <p className="kpi-valor positivo">
+                  {formatearDinero(cap.ingresos_medios_mensuales, cap.divisa)}
+                </p>
+              </div>
+              <div>
+                <p className="kpi-etiqueta">Gastos fijos / mes</p>
+                <p className="kpi-valor">
+                  {formatearDinero(cap.gastos_fijos_mensuales, cap.divisa)}
+                </p>
+              </div>
+              <div>
+                <p className="kpi-etiqueta">Aportación metas / mes</p>
+                <p className="kpi-valor">
+                  {formatearDinero(cap.aportacion_metas_mensual, cap.divisa)}
+                </p>
+              </div>
+              <div>
+                <p className="kpi-etiqueta">Margen libre / mes</p>
+                <p
+                  className={`kpi-valor ${cap.margen_libre_mensual >= 0 ? "positivo" : "negativo"}`}
+                >
+                  {formatearDinero(cap.margen_libre_mensual, cap.divisa)}
+                </p>
+              </div>
             </div>
-            <div className="card">
-              <p className="kpi-etiqueta">Tasa de ahorro ({div.divisa})</p>
-              <p className="kpi-valor">
-                {div.tasa_ahorro_pct !== null ? `${div.tasa_ahorro_pct}%` : "—"}
-              </p>
-            </div>
+            <p className="subtitulo">
+              Gasto variable medio actual:{" "}
+              <strong>
+                {formatearDinero(
+                  cap.gastos_variables_medios_mensuales,
+                  cap.divisa
+                )}
+                /mes
+              </strong>{" "}
+              ·{" "}
+              {sobrante >= 0 ? (
+                <span className="positivo">
+                  Te sobran {formatearDinero(sobrante, cap.divisa)}/mes dentro
+                  de tu margen.
+                </span>
+              ) : (
+                <span className="negativo">
+                  Te pasas en {formatearDinero(Math.abs(sobrante), cap.divisa)}
+                  /mes respecto al margen para cumplir tus metas.
+                </span>
+              )}
+            </p>
+          </section>
+        );
+      })}
+
+      {resumen.por_divisa.map((div) => (
+        <div key={div.divisa} className="grid-cards">
+          <div className="card">
+            <p className="kpi-etiqueta">Ingresos reales ({div.divisa})</p>
+            <p className="kpi-valor positivo">
+              {formatearDinero(div.ingresos, div.divisa)}
+            </p>
+          </div>
+          <div className="card">
+            <p className="kpi-etiqueta">Gastos reales ({div.divisa})</p>
+            <p className="kpi-valor negativo">
+              {formatearDinero(div.gastos, div.divisa)}
+            </p>
+          </div>
+          <div className="card">
+            <p className="kpi-etiqueta">Ahorro neto ({div.divisa})</p>
+            <p
+              className={`kpi-valor ${div.neto >= 0 ? "positivo" : "negativo"}`}
+            >
+              {formatearDinero(div.neto, div.divisa)}
+            </p>
+          </div>
+          <div className="card">
+            <p className="kpi-etiqueta">Tasa de ahorro ({div.divisa})</p>
+            <p className="kpi-valor">
+              {div.tasa_ahorro_pct !== null ? `${div.tasa_ahorro_pct}%` : "—"}
+            </p>
           </div>
         </div>
       ))}
 
       <section className="card">
-        <h2>Gastos por categoría</h2>
+        <h2>Gastos operativos por categoría</h2>
         {gastosPorCategoria.length === 0 ? (
-          <p className="vacio">No hay gastos registrados en el periodo.</p>
+          <p className="vacio">No hay gastos operativos en el periodo.</p>
         ) : (
           gastosPorCategoria.map((cat) => {
             const pct = Math.max(
@@ -103,8 +239,50 @@ export function VistaResumen({ resumen, recurrentes }: Props) {
         )}
       </section>
 
+      {resumen.excluidos.length > 0 && (
+        <section className="card">
+          <h2>Movimientos excluidos del flujo operativo</h2>
+          <p className="vacio">
+            No inflan tus ingresos ni tus gastos mensuales. Puedes reclasificar
+            cualquier movimiento en 1 clic desde <strong>Movimientos</strong>.
+          </p>
+          <div className="tabla-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Tipo</th>
+                  <th>Divisa</th>
+                  <th className="num">Movimientos</th>
+                  <th className="num">Entradas</th>
+                  <th className="num">Salidas</th>
+                  <th className="num">Neto</th>
+                </tr>
+              </thead>
+              <tbody>
+                {resumen.excluidos.map((ex) => (
+                  <tr key={`${ex.tipo}-${ex.divisa}`}>
+                    <td>{ETIQUETA_TIPO[ex.tipo]}</td>
+                    <td>{ex.divisa}</td>
+                    <td className="num">{ex.movimientos}</td>
+                    <td className="num">
+                      {formatearDinero(ex.entradas, ex.divisa)}
+                    </td>
+                    <td className="num">
+                      {formatearDinero(ex.salidas, ex.divisa)}
+                    </td>
+                    <td className="num">
+                      {formatearDinero(ex.neto, ex.divisa)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       <section className="card">
-        <h2>Desglose por banco</h2>
+        <h2>Desglose operativo por banco</h2>
         <div className="tabla-wrap">
           <table>
             <thead>
