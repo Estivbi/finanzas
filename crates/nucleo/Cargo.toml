@@ -5,6 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+calamine = { version = "0.38", default-features = false, features = ["dates"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 csv = "1"
+pdf-extract = "0.12"
 serde = { version = "1", features = ["derive"] }

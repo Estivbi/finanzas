@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
@@ -147,7 +147,10 @@ pub fn router(almacen: Almacen) -> Router {
     let estado: Estado = Arc::new(Mutex::new(almacen));
 
     Router::new()
-        .route("/importar", post(importar))
+        .route(
+            "/importar",
+            post(importar).layer(DefaultBodyLimit::max(10 * 1024 * 1024)),
+        )
         .route("/movimientos", get(listar_movimientos))
         .route("/movimientos/{id}/categoria", patch(corregir_categoria))
         .route("/resumen", get(obtener_resumen))

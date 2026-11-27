@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Banco, RespuestaImportar, importarCsv } from "../api";
+import { Banco, RespuestaImportar, importarArchivo } from "../api";
 
 interface Props {
   onImportado: () => Promise<void>;
@@ -15,7 +15,7 @@ export function VistaImportar({ onImportado }: Props) {
   async function enviar(e: React.FormEvent) {
     e.preventDefault();
     if (!archivo) {
-      setError("Selecciona primero un archivo CSV.");
+      setError("Selecciona primero un archivo (.csv, .xlsx o .pdf).");
       return;
     }
 
@@ -24,8 +24,8 @@ export function VistaImportar({ onImportado }: Props) {
     setResultado(null);
 
     try {
-      const texto = await archivo.text();
-      const res = await importarCsv(banco, texto);
+      const bytes = await archivo.arrayBuffer();
+      const res = await importarArchivo(banco, bytes);
       setResultado(res);
       await onImportado();
     } catch (err) {
@@ -37,10 +37,12 @@ export function VistaImportar({ onImportado }: Props) {
 
   return (
     <section className="card">
-      <h2>Importar extracto CSV</h2>
+      <h2>Importar extracto bancario</h2>
       <p className="vacio">
-        Los archivos se procesan exclusivamente en tu Mac (127.0.0.1). Volver a
-        importar el mismo CSV no crea duplicados.
+        Admite CSV (Revolut, BBVA, Trade Republic), Excel <code>.xlsx</code>{" "}
+        (BBVA) y extractos <code>.pdf</code> (Trade Republic). Todo se procesa
+        en tu Mac (127.0.0.1) y volver a importar el mismo archivo no crea
+        duplicados.
       </p>
 
       <form className="fila-form" onSubmit={enviar}>
@@ -50,17 +52,17 @@ export function VistaImportar({ onImportado }: Props) {
             value={banco}
             onChange={(e) => setBanco(e.target.value as Banco)}
           >
-            <option value="revolut">Revolut</option>
-            <option value="bbva">BBVA</option>
-            <option value="trade_republic">Trade Republic</option>
+            <option value="revolut">Revolut (.csv)</option>
+            <option value="bbva">BBVA (.csv / .xlsx)</option>
+            <option value="trade_republic">Trade Republic (.pdf / .csv)</option>
           </select>
         </label>
 
         <label className="campo">
-          Archivo CSV
+          Archivo
           <input
             type="file"
-            accept=".csv,text/csv"
+            accept=".csv,.xlsx,.pdf,text/csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             onChange={(e) => setArchivo(e.target.files?.[0] ?? null)}
           />
         </label>
