@@ -53,3 +53,21 @@ Cada decisión incluye contexto, alternativas descartadas, decisión adoptada y 
   - *Eliminar `.` sin validar agrupación de miles:* Corrompería en silencio un importe anglosajón (`-18.90` -> `-189000` céntimos).
   - *Añadir `calamine` (`.xlsx`) o extractor PDF de antemano:* Sobreingeniería especulativa mientras no se confirmen los formatos reales de exportación.
 - **Consecuencias:** Los tres bancos comparten el mismo modelo, deduplicación y suite de tests sin añadir peso de compilación; adaptar cabeceras reales o añadir un lector `.xlsx` después queda encapsulado en cada importador.
+
+---
+
+## 0004 - Persistencia SQLite con `rusqlite` y API local con `axum` (Hito 3)
+- **Fecha:** 2026-11-27
+- **Estado:** Aceptada
+- **Contexto:** El Hito 3 requiere guardar movimientos de forma duradera fuera del repositorio y exponer los endpoints `POST /importar`, `GET /movimientos` y `GET /resumen` solo en `127.0.0.1`.
+- **Decisión:**
+  - `rusqlite` con feature `bundled` y migraciones versionadas mediante `PRAGMA user_version` (cero dependencias de migración).
+  - Deduplicación atómica en SQLite mediante `huella TEXT NOT NULL UNIQUE` e `INSERT OR IGNORE` dentro de una única transacción por lote.
+  - `axum` (solo `http1`, `json`, `query`, `tokio`) sobre `Arc<Mutex<Almacen>>`, enlazado únicamente a `127.0.0.1` y sin cabeceras CORS.
+  - `POST /importar?banco=...` recibe el CSV como cuerpo raw (`Bytes`) en lugar de `multipart/form-data`.
+  - Cálculo puro de `Resumen` en `nucleo::resumen`, separando siempre por divisa y calculando la tasa de ahorro en aritmética entera (`i128` -> `Option<i64>`).
+- **Alternativas descartadas:**
+  - *`sqlx` o pool `r2d2`:* Complejidad y tiempo de compilación innecesarios para una app local monousuario.
+  - *`multipart/form-data` + `tower-http`:* Añaden dependencias y superficie innecesaria cuando `curl --data-binary` y `fetch` envían el cuerpo directo.
+  - *`tracing` / `tracing-subscriber` en Hito 3:* `eprintln!` con recuentos y rutas es suficiente sin meter otra capa de configuración.
+- **Consecuencias:** Binario autocontenido con SQLite embebido, tests en memoria rápidos y API local minimalista libre de fugas de datos sensibles en logs.
