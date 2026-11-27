@@ -114,7 +114,7 @@ cargo run --release -p servidor
 
 # Opción B: API externa OpenAI-compatible (ej. Google Gemini API, sin descargar modelos)
 FINANZAS_LLM_URL="https://generativelanguage.googleapis.com/v1beta/openai" \
-FINANZAS_LLM_MODEL="gemini-2.5-flash" \
+FINANZAS_LLM_MODEL="gemini-3.8-flash" \
 FINANZAS_LLM_API_KEY="TU_CLAVE_AQUI" \
 cargo run --release -p servidor
 ```
