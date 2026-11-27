@@ -1,8 +1,8 @@
-# Finanzas personales (uso privado) · Especificación
+# Finanzas personales (local y privado) · Especificación
 
-Herramienta local para llevar ingresos y gastos de BBVA, Trade Republic y Revolut, con metas (compra de un coche) y sugerencias de ahorro. Uso personal de Carol. No se vende y los datos no salen del Mac.
+Herramienta local open source (licencia MIT) para llevar ingresos y gastos de BBVA, Trade Republic y Revolut, con metas de ahorro y sugerencias explicables. Los datos no salen del equipo.
 
-Nombre de trabajo: `finanzas` (dentro de su marca personal Stibios, que no es una empresa).
+Proyecto: `finanzas` (Stibios).
 
 ---
 
@@ -52,7 +52,7 @@ finanzas/
 └── .agents/rules/              (privacidad, explicar decisiones)
 ```
 
-### Decisiones de diseño (cada una se explica a Carol al implementarla)
+### Decisiones de diseño (cada una se documenta al implementarla)
 - **Dinero como entero en céntimos (`i64`)**, con una newtype `Dinero`. Evita errores de coma flotante. Cada movimiento lleva su divisa.
 - **`nucleo` separado de `servidor`.** La lógica de negocio no sabe nada de HTTP ni de SQLite, así que se testea sin levantar nada. El servidor es una capa fina.
 - **Un trait `Importador` y un parser por banco**, que devuelve `Result<Vec<Movimiento>, ErrorImportacion>` con fila y motivo. Un archivo malo no rompe la importación entera: se informa qué filas fallaron.
@@ -67,21 +67,21 @@ finanzas/
 
 ---
 
-## 4. Formatos de entrada (por verificar con exportaciones reales de Carol)
+## 4. Formatos de entrada
 
-| Banco | Formato probable | Cosas a vigilar |
+| Banco | Formato soportado | Cosas a vigilar |
 |---|---|---|
-| BBVA | Excel (.xlsx) o CSV desde la web | Cabeceras con texto previo, fechas dd/mm/aaaa, coma decimal, codificación |
-| Revolut | CSV | Varias divisas, estados (completado, pendiente), comisiones en columna aparte |
-| Trade Republic | PDF de extracto o CSV de movimientos | **Formato sin verificar.** Si solo hay PDF, se decide aparte (extracción de texto) o se introduce a mano |
+| BBVA | Excel (`.xlsx`) y CSV | Cabeceras con texto previo, fechas dd/mm/aaaa, coma decimal, separador de miles |
+| Revolut | CSV (ES / EN) | Varias divisas, estados (`COMPLETED`/`COMPLETADO`, `PENDING`, `DEVUELTO`), comisiones en columna aparte |
+| Trade Republic | PDF de extracto y CSV | Bloques multilínea, balance acumulado para signo exacto, `Buy/Sell trade` como inversión |
 
-Acción previa de Carol: exportar un archivo real de cada banco, **anonimizarlo** (cambiar nombres, IBAN y conceptos personales) y usarlo solo para fijar la estructura de las columnas. El agente trabaja con la versión anonimizada o con una réplica inventada con las mismas columnas. Esos archivos van a `fixtures/`, nunca los originales.
+Para añadir nuevos bancos o ajustar formatos, exporta un archivo real, **anonimízalo** (cambia nombres, IBAN y conceptos personales) y crea una réplica inventada en `fixtures/`, nunca los originales.
 
 ---
 
 ## 5. Hitos
 
-Cada hito termina con tests en verde, resumen de decisiones y OK de Carol.
+Cada hito termina con tests en verde, resumen de decisiones y revisión.
 
 | Hito | Contenido | Resultado |
 |---|---|---|
@@ -93,7 +93,7 @@ Cada hito termina con tests en verde, resumen de decisiones y OK de Carol.
 | 5 | Recurrentes + metas (coche) + proyección | "Llegas a la meta en N meses" |
 | 6 | Frontend React: importar, movimientos, resumen, metas, reglas; embebido en el binario | `cargo run` abre la app |
 | 7 | Sugerencias de ahorro explicables | Panel de sugerencias con su justificación |
-| 8 (opcional) | Ollama local para redactar sugerencias | Texto natural, sin enviar nada fuera |
+| 8 (opcional) | Proveedor LLM local OpenAI-compatible (Ollama, LM Studio, `llama.cpp`) | Texto natural, sin enviar nada fuera |
 
 ---
 
@@ -103,12 +103,11 @@ Cada hito termina con tests en verde, resumen de decisiones y OK de Carol.
 - Ningún `unwrap()` en código que procese datos de entrada.
 - Mensajes de error comprensibles, en español.
 - Accesibilidad básica y contraste correcto en el frontend.
-- Copia de seguridad: un comando que copia la base de datos a una carpeta elegida por Carol.
+- Copia de seguridad: un comando que copia la base de datos a una carpeta elegida por el usuario (`servidor backup <carpeta>`).
 
 ---
 
-## 7. Pendiente de Carol antes de empezar
-1. Exportar y anonimizar un archivo de cada banco (en especial confirmar qué ofrece Trade Republic).
-2. Decidir los datos de la meta del coche: importe, fecha aproximada y entrada disponible. Pueden ser ficticios en desarrollo.
-3. Confirmar si quiere modelo local (Ollama) o dejarlo para el final.
-4. Comprobar que el disco del Mac tiene sitio: la base de datos es pequeña, pero compilar Rust ocupa varios GB en `target/`.
+## 7. Notas para contribuidores
+1. Usa siempre `fixtures/` sintéticos para desarrollar y probar; nunca incluyas archivos reales en el repositorio.
+2. Ejecuta `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` y `cargo fmt --all -- --check` antes de abrir un Pull Request.
+3. Documenta decisiones arquitectónicas relevantes en `docs/decisiones.md`.
