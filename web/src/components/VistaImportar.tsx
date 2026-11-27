@@ -74,10 +74,24 @@ export function VistaImportar({ onImportado }: Props) {
 
       {resultado && (
         <>
-          <div className="alerta ok">
-            <strong>Importación completada:</strong> {resultado.importados}{" "}
-            nuevos, {resultado.duplicados} duplicados, {resultado.omitidos}{" "}
-            omitidos, {resultado.errores.length} errores.
+          <div
+            className={`alerta ${
+              resultado.errores.length === 0
+                ? "ok"
+                : resultado.importados === 0
+                  ? "error"
+                  : "warn"
+            }`}
+          >
+            <strong>
+              {resultado.errores.length === 0
+                ? "Importación completada:"
+                : resultado.importados === 0
+                  ? "Error al importar:"
+                  : "Importación parcial con errores:"}
+            </strong>{" "}
+            {resultado.importados} nuevos, {resultado.duplicados} duplicados,{" "}
+            {resultado.omitidos} omitidos, {resultado.errores.length} errores.
           </div>
 
           {resultado.errores.length > 0 && (
