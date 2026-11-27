@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::almacen::{
     Almacen, FiltroMovimientos, MetaPersistida, MovimientoPersistido, ReglaPersistida,
 };
+use crate::estaticos;
 
 type Estado = Arc<Mutex<Almacen>>;
 type ErrorHttp = (StatusCode, Json<ErrorApi>);
@@ -152,6 +153,7 @@ pub fn router(almacen: Almacen) -> Router {
         .route("/reglas", get(listar_reglas).post(crear_regla))
         .route("/recurrentes", get(obtener_recurrentes))
         .route("/metas", get(listar_metas).post(guardar_meta))
+        .fallback(estaticos::servir_estatico)
         .with_state(estado)
 }
 

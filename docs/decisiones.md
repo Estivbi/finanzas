@@ -102,3 +102,19 @@ Cada decisión incluye contexto, alternativas descartadas, decisión adoptada y 
   - *Detección de periodicidades arbitrarias o clustering:* Complejidad innecesaria cuando casi todos los recibos y suscripciones personales son mensuales.
   - *Cálculo con `f64` para meses/aportaciones:* Rompe la invariante de precisión entera y puede infraestimar cuotas mensuales.
 - **Consecuencias:** Cero dependencias nuevas, cálculos exactos y explicables, y comportamiento probado en años bisiestos y meses de 28/29/30/31 días.
+
+---
+
+## 0007 - Frontend React embebido con `rust-embed` y cero dependencias de UI externas (Hito 6)
+- **Fecha:** 2026-11-27
+- **Estado:** Aceptada
+- **Contexto:** El Hito 6 requiere una interfaz web local para operar toda la herramienta y servirla desde el propio binario Rust con `cargo run`.
+- **Decisión:**
+  - Frontend mínimo en `web/` con Vite + React + TypeScript estricto (`strict: true`), sin `react-router-dom`, sin Tailwind, sin librerías de gráficas externas y sin fuentes ni CDNs de terceros.
+  - Embeber `web/dist` con `rust-embed` (`features = ["debug-embed"]`) y un mapa MIME mínimo por extensión en `servidor::estaticos`, evitando `mime_guess`.
+  - Apertura automática del navegador en macOS con `std::process::Command::new("open")` (desactivable con `FINANZAS_NO_BROWSER=1`), sin crate `open`.
+  - Proxy de Vite en desarrollo hacia `http://127.0.0.1:3000` para no abrir CORS en el servidor Rust.
+- **Alternativas descartadas:**
+  - *Servir `web/dist` desde disco con `tower-http::ServeDir`:* Rompe la portabilidad de binario único autocontenido.
+  - *Añadir Recharts/Chart.js o Tailwind:* Sobreingeniería y peso JS innecesario para barras proporcionales por categoría y progreso de metas.
+- **Consecuencias:** `cargo run -p servidor` levanta la API y el frontend completo en `http://127.0.0.1:3000` sin Node en ejecución ni llamadas externas; requiere `npm run build` en `web/` antes de compilar si se modifica el frontend.
