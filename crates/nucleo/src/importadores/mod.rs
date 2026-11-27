@@ -4,7 +4,9 @@
 //! `ResultadoImportacion` tolerante a fallos: una fila corrupta se registra
 //! en `errores` sin abortar el resto del archivo.
 
+pub mod bbva;
 pub mod revolut;
+pub mod trade_republic;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;

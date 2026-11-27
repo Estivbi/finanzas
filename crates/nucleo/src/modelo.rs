@@ -81,6 +81,61 @@ impl Dinero {
 
         Ok(Self(total))
     }
+
+    /// Parsea un importe en formato europeo con separador de miles `.` opcional
+    /// y coma decimal `,` (p. ej. `"-1.050,25"`, `"2.400,00"`, `"-18,90"`).
+    ///
+    /// Exige grupos de exactamente 3 dígitos tras cada `.` para evitar confundir
+    /// un importe anglosajón (`"-18.90"`) con separador de miles.
+    pub fn parsear_europeo(texto: &str) -> Result<Self, &'static str> {
+        let limpio = texto.trim();
+        if limpio.is_empty() {
+            return Err("importe vacío");
+        }
+
+        let (signo, sin_signo) = if let Some(resto) = limpio.strip_prefix('-') {
+            ("-", resto)
+        } else if let Some(resto) = limpio.strip_prefix('+') {
+            ("+", resto)
+        } else {
+            ("", limpio)
+        };
+
+        let mut partes = sin_signo.split(',');
+        let entera = partes.next().unwrap_or("");
+        let decimal = partes.next();
+        if partes.next().is_some() {
+            return Err("más de un separador decimal");
+        }
+
+        if !entera.contains('.') {
+            return Self::parsear_decimal(limpio, ',');
+        }
+
+        let mut grupos = entera.split('.');
+        let primero = grupos.next().unwrap_or("");
+        if primero.is_empty() || primero.len() > 3 || !primero.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("separador de miles inválido");
+        }
+
+        let mut normalizado = String::with_capacity(limpio.len());
+        normalizado.push_str(signo);
+        normalizado.push_str(primero);
+
+        for grupo in grupos {
+            if grupo.len() != 3 || !grupo.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("separador de miles inválido");
+            }
+            normalizado.push_str(grupo);
+        }
+
+        if let Some(dec) = decimal {
+            normalizado.push(',');
+            normalizado.push_str(dec);
+        }
+
+        Self::parsear_decimal(&normalizado, ',')
+    }
 }
 
 impl fmt::Display for Dinero {
@@ -203,5 +258,36 @@ mod tests {
         assert_eq!(Dinero::desde_centimos(240_000).to_string(), "2400.00");
         assert_eq!(Dinero::desde_centimos(-5).to_string(), "-0.05");
         assert_eq!(Dinero::desde_centimos(-1_890).to_string(), "-18.90");
+    }
+
+    #[test]
+    fn dinero_parsea_formato_europeo_con_miles_y_rechaza_agrupacion_invalida() {
+        assert_eq!(
+            Dinero::parsear_europeo("2.400,00"),
+            Ok(Dinero::desde_centimos(240_000))
+        );
+        assert_eq!(
+            Dinero::parsear_europeo("-1.050,25"),
+            Ok(Dinero::desde_centimos(-105_025))
+        );
+        assert_eq!(
+            Dinero::parsear_europeo("1.234.567,89"),
+            Ok(Dinero::desde_centimos(123_456_789))
+        );
+        assert_eq!(
+            Dinero::parsear_europeo("-18,90"),
+            Ok(Dinero::desde_centimos(-1_890))
+        );
+        assert_eq!(
+            Dinero::parsear_europeo("500"),
+            Ok(Dinero::desde_centimos(50_000))
+        );
+
+        // No debe confundir formato anglosajón ni miles mal agrupados
+        assert!(Dinero::parsear_europeo("-18.90").is_err());
+        assert!(Dinero::parsear_europeo("1.2,34").is_err());
+        assert!(Dinero::parsear_europeo("1234.567,00").is_err());
+        assert!(Dinero::parsear_europeo(".500,00").is_err());
+        assert!(Dinero::parsear_europeo("1..000,00").is_err());
     }
 }
