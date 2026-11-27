@@ -170,28 +170,7 @@ fn mes_desde_abreviatura(token: &str) -> Option<u32> {
     }
 }
 
-/// Intenta leer una fecha al inicio de una línea de extracto PDF de Trade Republic.
-/// Soporta `DD MMM YYYY` (ES/EN), `DD/MM/YYYY`, `DD.MM.YYYY` y `YYYY-MM-DD`.
-fn extraer_fecha_inicio(tokens: &[&str]) -> Option<(NaiveDate, usize)> {
-    let primero = *tokens.first()?;
-    for fmt in ["%d/%m/%Y", "%d.%m.%Y", "%Y-%m-%d"] {
-        if let Ok(f) = NaiveDate::parse_from_str(primero, fmt) {
-            return Some((f, 1));
-        }
-    }
-
-    if tokens.len() >= 3 {
-        let dia: u32 = tokens[0].parse().ok()?;
-        let mes = mes_desde_abreviatura(tokens[1])?;
-        let anio: i32 = tokens[2].parse().ok()?;
-        let fecha = NaiveDate::from_ymd_opt(anio, mes, dia)?;
-        return Some((fecha, 3));
-    }
-
-    None
-}
-
-/// Extrae todos los importes en euros (`1.234,56 €`, `-32,10€`, `+18,45 €`) de una línea.
+/// Extrae todos los importes en euros (`1.234,56 €`, `-32,10€`, `+18,45 €`) de una lista de tokens.
 fn extraer_importes_eur(tokens: &[&str]) -> Vec<(usize, Dinero, bool)> {
     let mut hallados = Vec::new();
     for (idx, tok) in tokens.iter().enumerate() {
@@ -264,86 +243,100 @@ fn es_linea_corte_pagina(linea: &str) -> bool {
         || mayus.starts_with("FECHA TIPO")
 }
 
-/// Intenta leer una fecha partida en dos líneas (`DD mmm` + `YYYY`) o en una sola línea.
-fn detectar_inicio_fecha(lineas: &[&str], idx: usize) -> Option<(NaiveDate, usize, usize)> {
-    let tokens: Vec<&str> = lineas[idx].split_whitespace().collect();
-    if let Some((fecha, consumidos_tokens)) = extraer_fecha_inicio(&tokens) {
-        return Some((fecha, 1, consumidos_tokens));
+/// Detecta si los tokens en `tokens[idx..]` forman una fecha (`DD mmm YYYY`,
+/// `DD/MM/YYYY`, `DD.MM.YYYY` o `YYYY-MM-DD`) independientemente de los saltos de línea.
+fn detectar_fecha_en_tokens(tokens: &[&str], idx: usize) -> Option<(NaiveDate, usize)> {
+    let tok = *tokens.get(idx)?;
+    for fmt in ["%d/%m/%Y", "%d.%m.%Y", "%Y-%m-%d"] {
+        if let Ok(f) = NaiveDate::parse_from_str(tok, fmt) {
+            return Some((f, 1));
+        }
     }
 
-    // Formato real de Trade Republic ES: línea `01 oct` seguida de línea `2026`.
-    if tokens.len() == 2
-        && idx + 1 < lineas.len()
-        && let (Ok(dia), Some(mes)) = (tokens[0].parse::<u32>(), mes_desde_abreviatura(tokens[1]))
+    if idx + 2 < tokens.len()
+        && let (Ok(dia), Some(mes), Ok(anio)) = (
+            tokens[idx].parse::<u32>(),
+            mes_desde_abreviatura(tokens[idx + 1]),
+            tokens[idx + 2].parse::<i32>(),
+        )
+        && (2000..=2100).contains(&anio)
+        && let Some(fecha) = NaiveDate::from_ymd_opt(anio, mes, dia)
     {
-        let sig_tokens: Vec<&str> = lineas[idx + 1].split_whitespace().collect();
-        if sig_tokens.len() == 1
-            && let Ok(anio) = sig_tokens[0].parse::<i32>()
-            && (2000..=2100).contains(&anio)
-            && let Some(fecha) = NaiveDate::from_ymd_opt(anio, mes, dia)
-        {
-            return Some((fecha, 2, 0));
-        }
+        return Some((fecha, 3));
     }
 
     None
 }
 
-/// Parsea el texto plano extraído de un extracto PDF de Trade Republic.
-///
-/// Soporta tanto movimientos en una sola línea como el formato real multilínea
-/// (`DD mmm` / `YYYY` / tipo + descripción / importe + balance). Cuando existe
-/// columna de balance acumulado, la diferencia entre balances consecutivos
-/// determina el signo exacto (`+` entrada / `-` salida).
+/// Parsea el texto plano extraído de un extracto PDF de Trade Republic usando
+/// un flujo de tokens independiente de cómo `pdf-extract` parta las líneas.
 fn parsear_texto_pdf(texto: &str) -> ResultadoImportacion {
     let mut resultado = ResultadoImportacion::default();
-    let lineas: Vec<&str> = texto
-        .split(['\n', '\r'])
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
 
-    // Si el resumen inicial trae `Cuenta corriente <balance_inicial> € ...`,
-    // lo usamos como balance previo del primer movimiento.
+    if texto.trim().is_empty() {
+        resultado.errores.push(ErrorFila {
+            fila: 1,
+            columna: "pdf",
+            motivo: "el PDF no devolvió texto extraíble (0 caracteres)".to_string(),
+        });
+        return resultado;
+    }
+
+    // Balance inicial desde la sección "Cuenta corriente <saldo> € ..." si existe.
     let mut balance_previo: Option<i64> = None;
-    for linea in &lineas {
-        if linea.to_lowercase().starts_with("cuenta corriente") {
-            let tokens: Vec<&str> = linea.split_whitespace().collect();
-            if let Some(&(_, saldo_ini, _)) = extraer_importes_eur(&tokens).first() {
+    for linea in texto.split(['\n', '\r']) {
+        if linea.trim().to_lowercase().starts_with("cuenta corriente") {
+            let toks: Vec<&str> = linea.split_whitespace().collect();
+            if let Some(&(_, saldo_ini, _)) = extraer_importes_eur(&toks).first() {
                 balance_previo = Some(saldo_ini.centimos());
                 break;
             }
         }
     }
 
-    let mut i = 0;
-    while i < lineas.len() {
-        let Some((fecha, lineas_fecha, tokens_fecha)) = detectar_inicio_fecha(&lineas, i) else {
-            i += 1;
+    // Acotar el texto al cuerpo de transacciones si existen marcadores estándar.
+    let texto_mayus = texto.to_uppercase();
+    let inicio_cuerpo = texto_mayus
+        .find("TRANSACCIONES DE CUENTA")
+        .or_else(|| texto_mayus.find("ACCOUNT TRANSACTIONS"))
+        .unwrap_or(0);
+    let fin_cuerpo = texto_mayus[inicio_cuerpo..]
+        .find("RESUMEN DEL BALANCE")
+        .or_else(|| texto_mayus[inicio_cuerpo..].find("BALANCE OVERVIEW"))
+        .map(|pos| inicio_cuerpo + pos)
+        .unwrap_or(texto.len());
+
+    // Filtrar líneas de cabecera/pie repetidas en cada página antes de tokenizar.
+    let mut limpio = String::with_capacity(fin_cuerpo - inicio_cuerpo);
+    for linea in texto[inicio_cuerpo..fin_cuerpo].split(['\n', '\r']) {
+        let l = linea.trim();
+        if l.is_empty() || es_linea_corte_pagina(l) {
             continue;
-        };
-
-        let mut partes: Vec<String> = Vec::new();
-        if lineas_fecha == 1 {
-            let resto: Vec<&str> = lineas[i].split_whitespace().skip(tokens_fecha).collect();
-            if !resto.is_empty() {
-                partes.push(resto.join(" "));
-            }
         }
+        limpio.push_str(l);
+        limpio.push(' ');
+    }
 
-        let mut j = i + lineas_fecha;
-        while j < lineas.len() {
-            if detectar_inicio_fecha(&lineas, j).is_some() || es_linea_corte_pagina(lineas[j]) {
-                break;
-            }
-            partes.push(lineas[j].to_string());
-            j += 1;
+    let tokens: Vec<&str> = limpio.split_whitespace().collect();
+    let mut posiciones_fecha: Vec<(usize, NaiveDate, usize)> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if let Some((fecha, consumidos)) = detectar_fecha_en_tokens(&tokens, i) {
+            posiciones_fecha.push((i, fecha, consumidos));
+            i += consumidos;
+        } else {
+            i += 1;
         }
-        i = j;
+    }
 
-        let bloque = partes.join(" ");
-        let tokens: Vec<&str> = bloque.split_whitespace().collect();
-        let importes = extraer_importes_eur(&tokens);
+    for (idx_pos, &(inicio, fecha, consumidos)) in posiciones_fecha.iter().enumerate() {
+        let fin = posiciones_fecha
+            .get(idx_pos + 1)
+            .map(|&(p, _, _)| p)
+            .unwrap_or(tokens.len());
+        let bloque = &tokens[inicio + consumidos..fin];
+
+        let importes = extraer_importes_eur(bloque);
         let Some(&(pos_importe, mut importe, tiene_signo)) = importes.first() else {
             continue;
         };
@@ -354,7 +347,7 @@ fn parsear_texto_pdf(texto: &str) -> ResultadoImportacion {
             None
         };
 
-        let concepto = tokens[..pos_importe].join(" ");
+        let concepto = bloque[..pos_importe].join(" ");
         if concepto.is_empty() {
             if let Some(bal) = balance_actual {
                 balance_previo = Some(bal);
@@ -390,10 +383,16 @@ fn parsear_texto_pdf(texto: &str) -> ResultadoImportacion {
     }
 
     if resultado.movimientos.is_empty() {
+        let total_euros = extraer_importes_eur(&tokens).len();
         resultado.errores.push(ErrorFila {
             fila: 1,
             columna: "pdf",
-            motivo: "no se detectaron movimientos reconocibles en el texto del PDF".to_string(),
+            motivo: format!(
+                "no se detectaron movimientos reconocibles (texto: {} chars, fechas: {}, importes €: {})",
+                texto.len(),
+                posiciones_fecha.len(),
+                total_euros
+            ),
         });
     }
 
