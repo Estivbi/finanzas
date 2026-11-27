@@ -417,6 +417,16 @@ impl Almacen {
         )
     }
 
+    /// Genera una copia de seguridad consistente y compacta usando `VACUUM INTO`,
+    /// segura incluso en modo WAL sin depender de los ficheros `-wal`/`-shm`.
+    pub fn copiar_seguridad(&self, destino: &Path) -> Result<(), rusqlite::Error> {
+        let ruta_txt = destino.to_str().ok_or_else(|| {
+            rusqlite::Error::InvalidParameterName("ruta de destino no UTF-8".to_string())
+        })?;
+        self.conn.execute("VACUUM INTO ?1", params![ruta_txt])?;
+        Ok(())
+    }
+
     fn mapear_meta(row: &rusqlite::Row<'_>) -> Result<MetaPersistida, rusqlite::Error> {
         let fecha_txt: String = row.get(5)?;
         let fecha_objetivo = NaiveDate::parse_from_str(&fecha_txt, "%Y-%m-%d").map_err(|err| {
@@ -551,5 +561,20 @@ mod tests {
         assert_eq!(reglas[0].patron, "gimnasio local");
         assert_eq!(reglas[0].categoria, "Salud");
         assert_eq!(reglas[0].prioridad, PRIORIDAD_CORRECCION_MANUAL);
+
+        // Copia de seguridad consistente en /tmp y verificación de integridad
+        let ruta_backup =
+            std::env::temp_dir().join(format!("finanzas-test-backup-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&ruta_backup);
+        almacen
+            .copiar_seguridad(&ruta_backup)
+            .expect("crear copia de seguridad");
+
+        let restaurado = Almacen::abrir(&ruta_backup).expect("abrir copia de seguridad");
+        let movs_backup = restaurado
+            .listar_movimientos(&FiltroMovimientos::default())
+            .expect("leer movimientos del backup");
+        assert_eq!(movs_backup.len(), 3);
+        let _ = std::fs::remove_file(&ruta_backup);
     }
 }

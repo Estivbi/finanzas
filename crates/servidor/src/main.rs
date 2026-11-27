@@ -14,6 +14,9 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use chrono::DateTime;
 
 use crate::almacen::Almacen;
 
@@ -72,6 +75,16 @@ async fn main() -> ExitCode {
         }
     };
 
+    // Subcomando ligero: `servidor backup <carpeta_destino>`
+    let mut args = env::args().skip(1);
+    if args.next().as_deref() == Some("backup") {
+        let Some(carpeta) = args.next() else {
+            eprintln!("Uso: servidor backup <carpeta_destino>");
+            return ExitCode::FAILURE;
+        };
+        return ejecutar_backup(&almacen, PathBuf::from(carpeta));
+    }
+
     let direccion = SocketAddr::from(([127, 0, 0, 1], puerto));
     let listener = match tokio::net::TcpListener::bind(direccion).await {
         Ok(l) => l,
@@ -106,4 +119,28 @@ fn abrir_navegador(url: &str) {
     {
         let _ = url;
     }
+}
+
+fn ejecutar_backup(almacen: &Almacen, carpeta_destino: PathBuf) -> ExitCode {
+    if let Err(err) = fs::create_dir_all(&carpeta_destino) {
+        eprintln!("No se pudo crear la carpeta de copia de seguridad: {err}");
+        return ExitCode::FAILURE;
+    }
+
+    let segs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let marca = DateTime::from_timestamp(segs, 0)
+        .map(|dt| dt.format("%Y%m%d-%H%M%S").to_string())
+        .unwrap_or_else(|| "copia".to_string());
+
+    let destino = carpeta_destino.join(format!("finanzas-backup-{marca}.db"));
+    if let Err(err) = almacen.copiar_seguridad(&destino) {
+        eprintln!("No se pudo crear la copia de seguridad: {err}");
+        return ExitCode::FAILURE;
+    }
+
+    println!("Copia de seguridad creada en: {}", destino.display());
+    ExitCode::SUCCESS
 }

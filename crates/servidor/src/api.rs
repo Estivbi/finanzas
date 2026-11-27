@@ -22,6 +22,7 @@ use nucleo::modelo::{Banco, Dinero, ErrorFila};
 use nucleo::recurrentes::{AnalisisRecurrentes, analizar_recurrentes};
 use nucleo::reglas::{PRIORIDAD_USUARIO, aplicar_reglas};
 use nucleo::resumen::{Resumen, calcular_resumen};
+use nucleo::sugerencias::{Sugerencia, generar_sugerencias};
 use serde::{Deserialize, Serialize};
 
 use crate::almacen::{
@@ -153,6 +154,7 @@ pub fn router(almacen: Almacen) -> Router {
         .route("/reglas", get(listar_reglas).post(crear_regla))
         .route("/recurrentes", get(obtener_recurrentes))
         .route("/metas", get(listar_metas).post(guardar_meta))
+        .route("/sugerencias", get(obtener_sugerencias))
         .fallback(estaticos::servir_estatico)
         .with_state(estado)
 }
@@ -427,6 +429,32 @@ async fn guardar_meta(
     Ok(Json(MetaConProyeccion { meta, proyeccion }))
 }
 
+async fn obtener_sugerencias(
+    State(estado): State<Estado>,
+    Query(query): Query<QueryMetas>,
+) -> Result<Json<Vec<Sugerencia>>, ErrorHttp> {
+    let hoy = query.fecha.unwrap_or_else(fecha_hoy_utc);
+    let (persistidos, metas_pers) = {
+        let almacen = estado
+            .lock()
+            .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
+        let movs = almacen
+            .listar_movimientos(&FiltroMovimientos::default())
+            .map_err(|_| error_interno("no se pudieron consultar los movimientos"))?;
+        let metas = almacen
+            .listar_metas()
+            .map_err(|_| error_interno("no se pudieron consultar las metas"))?;
+        (movs, metas)
+    };
+
+    let movimientos: Vec<_> = persistidos.into_iter().map(|m| m.movimiento).collect();
+    let metas: Vec<_> = metas_pers.into_iter().map(|m| m.meta).collect();
+    let sugerencias = generar_sugerencias(&movimientos, &metas, hoy);
+
+    eprintln!("GET /sugerencias total={}", sugerencias.len());
+    Ok(Json(sugerencias))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -599,9 +627,14 @@ mod tests {
         .expect("listar metas");
         assert_eq!(metas.len(), 1);
 
-        let Json(rec) = obtener_recurrentes(State(estado))
+        let Json(rec) = obtener_recurrentes(State(Arc::clone(&estado)))
             .await
             .expect("obtener recurrentes");
         assert!(!rec.por_divisa.is_empty());
+
+        let Json(sugs) = obtener_sugerencias(State(estado), Query(QueryMetas { fecha: Some(hoy) }))
+            .await
+            .expect("obtener sugerencias");
+        assert!(!sugs.is_empty());
     }
 }

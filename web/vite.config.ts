@@ -19,6 +19,7 @@ export default defineConfig({
       "/reglas": proxyApi,
       "/recurrentes": proxyApi,
       "/metas": proxyApi,
+      "/sugerencias": proxyApi,
     },
   },
   build: {

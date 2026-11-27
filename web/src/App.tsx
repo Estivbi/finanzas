@@ -5,25 +5,35 @@ import {
   Movimiento,
   Regla,
   Resumen,
+  Sugerencia,
   obtenerMetas,
   obtenerMovimientos,
   obtenerRecurrentes,
   obtenerReglas,
   obtenerResumen,
+  obtenerSugerencias,
 } from "./api";
 import { VistaImportar } from "./components/VistaImportar";
 import { VistaMetas } from "./components/VistaMetas";
 import { VistaMovimientos } from "./components/VistaMovimientos";
 import { VistaReglas } from "./components/VistaReglas";
 import { VistaResumen } from "./components/VistaResumen";
+import { VistaSugerencias } from "./components/VistaSugerencias";
 
-type Pestana = "resumen" | "movimientos" | "importar" | "metas" | "reglas";
+type Pestana =
+  | "resumen"
+  | "movimientos"
+  | "importar"
+  | "metas"
+  | "sugerencias"
+  | "reglas";
 
 const PESTANAS: { id: Pestana; etiqueta: string }[] = [
   { id: "resumen", etiqueta: "Resumen" },
   { id: "movimientos", etiqueta: "Movimientos" },
   { id: "importar", etiqueta: "Importar" },
   { id: "metas", etiqueta: "Metas" },
+  { id: "sugerencias", etiqueta: "Sugerencias" },
   { id: "reglas", etiqueta: "Reglas" },
 ];
 
@@ -36,23 +46,26 @@ export function App() {
   const [movimientos, setMovimientos] = useState<Movimiento[]>([]);
   const [metas, setMetas] = useState<MetaConProyeccion[]>([]);
   const [reglas, setReglas] = useState<Regla[]>([]);
+  const [sugerencias, setSugerencias] = useState<Sugerencia[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const recargarTodo = useCallback(async () => {
     setError(null);
     try {
-      const [res, rec, movs, ms, regs] = await Promise.all([
+      const [res, rec, movs, ms, regs, sugs] = await Promise.all([
         obtenerResumen(),
         obtenerRecurrentes(),
         obtenerMovimientos(),
         obtenerMetas(),
         obtenerReglas(),
+        obtenerSugerencias(),
       ]);
       setResumen(res);
       setRecurrentes(rec);
       setMovimientos(movs);
       setMetas(ms);
       setReglas(regs);
+      setSugerencias(sugs);
     } catch (err) {
       setError(
         err instanceof Error
@@ -108,6 +121,9 @@ export function App() {
         {pestana === "importar" && <VistaImportar onImportado={recargarTodo} />}
         {pestana === "metas" && (
           <VistaMetas metas={metas} onCambio={recargarTodo} />
+        )}
+        {pestana === "sugerencias" && (
+          <VistaSugerencias sugerencias={sugerencias} />
         )}
         {pestana === "reglas" && (
           <VistaReglas reglas={reglas} onCambio={recargarTodo} />

@@ -118,3 +118,17 @@ Cada decisión incluye contexto, alternativas descartadas, decisión adoptada y 
   - *Servir `web/dist` desde disco con `tower-http::ServeDir`:* Rompe la portabilidad de binario único autocontenido.
   - *Añadir Recharts/Chart.js o Tailwind:* Sobreingeniería y peso JS innecesario para barras proporcionales por categoría y progreso de metas.
 - **Consecuencias:** `cargo run -p servidor` levanta la API y el frontend completo en `http://127.0.0.1:3000` sin Node en ejecución ni llamadas externas; requiere `npm run build` en `web/` antes de compilar si se modifica el frontend.
+
+---
+
+## 0008 - Sugerencias de ahorro explicables y copia de seguridad con `VACUUM INTO` (Hito 7)
+- **Fecha:** 2026-11-27
+- **Estado:** Aceptada
+- **Contexto:** El Hito 7 añade sugerencias de ahorro auditables y un comando sencillo de copia de seguridad de la base de datos local.
+- **Decisión:**
+  - Implementar tres reglas puras en `nucleo::sugerencias` (desvío por categoría ≥ 20% y ≥ 10 €, suma anual de gastos recurrentes y simulación sobre metas), devolviendo siempre `evidencia: Vec<String>` con las cifras exactas que las respaldan.
+  - Implementar la copia de seguridad (`servidor backup <carpeta>`) con `VACUUM INTO ?1` de SQLite en lugar de `std::fs::copy`.
+- **Alternativas descartadas:**
+  - *Delegar cálculos en un LLM:* Rompe la regla de privacidad/fiabilidad; los números los calcula siempre Rust.
+  - *`std::fs::copy` directo sobre `finanzas.db`:* En modo WAL puede producir copias inconsistentes si hay transacciones sin checkpoint en `-wal`.
+- **Consecuencias:** Cero dependencias nuevas, sugerencias 100% explicables listas para redactarse opcionalmente en el Hito 8 y copias de seguridad íntegras en un solo archivo.

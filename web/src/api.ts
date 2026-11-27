@@ -119,6 +119,20 @@ export interface RespuestaRegla {
   movimientos_actualizados: number;
 }
 
+export type TipoSugerencia =
+  | "desvio_categoria"
+  | "recurrentes_anuales"
+  | "simulacion_meta";
+
+export interface Sugerencia {
+  tipo: TipoSugerencia;
+  titulo: string;
+  explicacion: string;
+  divisa: string;
+  impacto_estimado: number;
+  evidencia: string[];
+}
+
 export const ETIQUETA_BANCO: Record<Banco, string> = {
   revolut: "Revolut",
   bbva: "BBVA",
@@ -244,4 +258,8 @@ export function guardarRegla(payload: {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+}
+
+export function obtenerSugerencias(): Promise<Sugerencia[]> {
+  return pedirJson<Sugerencia[]>("/sugerencias");
 }
