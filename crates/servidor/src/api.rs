@@ -190,14 +190,20 @@ async fn importar(
             .map_err(|_| error_interno("no se pudieron guardar los movimientos"))?
     };
 
+    let cab_hex: Vec<String> = cuerpo.iter().take(8).map(|b| format!("{b:02x}")).collect();
     eprintln!(
-        "POST /importar banco={} importados={} duplicados={} omitidos={} errores={}",
+        "POST /importar banco={} bytes={} magic=[{}] importados={} duplicados={} omitidos={} errores={}",
         query.banco,
+        cuerpo.len(),
+        cab_hex.join(" "),
         importados,
         duplicados,
         resultado.omitidos,
         resultado.errores.len()
     );
+    for err in &resultado.errores {
+        eprintln!("  error: {err}");
+    }
 
     Ok(Json(RespuestaImportar {
         importados,

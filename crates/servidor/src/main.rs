@@ -96,6 +96,7 @@ async fn main() -> ExitCode {
 
     let url = format!("http://{direccion}");
     eprintln!("finanzas v{} escuchando en {url}", nucleo::VERSION);
+    eprintln!("Base de datos: {}", ruta_bd.display());
 
     if env::var("FINANZAS_NO_BROWSER").as_deref() != Ok("1") {
         abrir_navegador(&url);
