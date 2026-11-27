@@ -7,12 +7,13 @@
 
 mod almacen;
 mod api;
+mod estaticos;
 
 use std::env;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use crate::almacen::Almacen;
 
@@ -80,10 +81,12 @@ async fn main() -> ExitCode {
         }
     };
 
-    eprintln!(
-        "finanzas v{} escuchando en http://{direccion}",
-        nucleo::VERSION
-    );
+    let url = format!("http://{direccion}");
+    eprintln!("finanzas v{} escuchando en {url}", nucleo::VERSION);
+
+    if env::var("FINANZAS_NO_BROWSER").as_deref() != Ok("1") {
+        abrir_navegador(&url);
+    }
 
     if let Err(err) = axum::serve(listener, api::router(almacen)).await {
         eprintln!("Error del servidor HTTP: {err}");
@@ -91,4 +94,16 @@ async fn main() -> ExitCode {
     }
 
     ExitCode::SUCCESS
+}
+
+/// Abre la URL local en el navegador por defecto en macOS sin crates externos.
+fn abrir_navegador(url: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(url).spawn();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = url;
+    }
 }

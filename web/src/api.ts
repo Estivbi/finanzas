@@ -1,0 +1,247 @@
+// Cliente HTTP tipado contra la API local en 127.0.0.1.
+// Todos los importes llegan y se envían como enteros en céntimos.
+
+export type Banco = "revolut" | "bbva" | "trade_republic";
+
+export interface Movimiento {
+  id: number;
+  banco: Banco;
+  cuenta: string;
+  fecha: string;
+  importe: number;
+  comision: number;
+  divisa: string;
+  concepto: string;
+  categoria: string | null;
+  huella: string;
+}
+
+export interface ErrorFila {
+  fila: number;
+  columna: string;
+  motivo: string;
+}
+
+export interface RespuestaImportar {
+  importados: number;
+  duplicados: number;
+  omitidos: number;
+  errores: ErrorFila[];
+}
+
+export interface ResumenDivisa {
+  divisa: string;
+  ingresos: number;
+  gastos: number;
+  neto: number;
+  tasa_ahorro_pct: number | null;
+  movimientos: number;
+}
+
+export interface ResumenBanco {
+  banco: Banco;
+  divisa: string;
+  ingresos: number;
+  gastos: number;
+  neto: number;
+  movimientos: number;
+}
+
+export interface ResumenCategoria {
+  categoria: string;
+  divisa: string;
+  ingresos: number;
+  gastos: number;
+  neto: number;
+  movimientos: number;
+}
+
+export interface Resumen {
+  total_movimientos: number;
+  por_divisa: ResumenDivisa[];
+  por_banco: ResumenBanco[];
+  por_categoria: ResumenCategoria[];
+}
+
+export interface Recurrente {
+  concepto_normalizado: string;
+  divisa: string;
+  es_ingreso: boolean;
+  importe_medio: number;
+  ocurrencias: number;
+  ultima_fecha: string;
+  coste_anual_estimado: number;
+}
+
+export interface TotalesFijoVariable {
+  divisa: string;
+  gastos_fijos: number;
+  gastos_variables: number;
+  ingresos_recurrentes: number;
+}
+
+export interface AnalisisRecurrentes {
+  recurrentes: Recurrente[];
+  por_divisa: TotalesFijoVariable[];
+}
+
+export type EstadoMeta = "completada" | "en_camino" | "justo" | "atrasada";
+
+export interface ProyeccionMeta {
+  restante: number;
+  meses_restantes: number;
+  aportacion_mensual_necesaria: number;
+  ahorro_mensual_estimado: number;
+  meses_estimados_al_ritmo_actual: number | null;
+  fecha_estimada: string | null;
+  estado: EstadoMeta;
+}
+
+export interface MetaConProyeccion {
+  id: number;
+  nombre: string;
+  objetivo: number;
+  ahorrado: number;
+  divisa: string;
+  fecha_objetivo: string;
+  proyeccion: ProyeccionMeta;
+}
+
+export interface Regla {
+  id: number;
+  patron: string;
+  categoria: string;
+  prioridad: number;
+}
+
+export interface RespuestaRegla {
+  regla: Regla;
+  movimientos_actualizados: number;
+}
+
+export const ETIQUETA_BANCO: Record<Banco, string> = {
+  revolut: "Revolut",
+  bbva: "BBVA",
+  trade_republic: "Trade Republic",
+};
+
+/** Formatea céntimos enteros en formato español sin pasar por `f64`. */
+export function formatearDinero(centimos: number, divisa: string): string {
+  const signo = centimos < 0 ? "-" : "";
+  const abs = Math.abs(Math.trunc(centimos));
+  const euros = Math.floor(abs / 100);
+  const dec = String(abs % 100).padStart(2, "0");
+  const miles = euros.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  const simbolo = divisa === "EUR" ? "€" : divisa;
+  return `${signo}${miles},${dec} ${simbolo}`;
+}
+
+/** Convierte texto decimal (`"12000,50"` o `"12000.50"`) a céntimos enteros exactos. */
+export function parsearEurosACentimos(texto: string): number | null {
+  const limpio = texto.trim().replace(",", ".");
+  if (!/^\d+(\.\d{1,2})?$/.test(limpio)) {
+    return null;
+  }
+  const [entera, dec = ""] = limpio.split(".");
+  const decNorm = dec.padEnd(2, "0");
+  return Number.parseInt(entera, 10) * 100 + Number.parseInt(decNorm, 10);
+}
+
+async function pedirJson<T>(url: string, opciones?: RequestInit): Promise<T> {
+  const resp = await fetch(url, opciones);
+  if (!resp.ok) {
+    let detalle = `Error HTTP ${resp.status}`;
+    try {
+      const cuerpo = (await resp.json()) as { error?: string };
+      if (cuerpo.error) detalle = cuerpo.error;
+    } catch {
+      // Mantiene el mensaje genérico si la respuesta no es JSON
+    }
+    throw new Error(detalle);
+  }
+  return (await resp.json()) as T;
+}
+
+export function importarCsv(banco: Banco, contenido: string): Promise<RespuestaImportar> {
+  return pedirJson<RespuestaImportar>(`/importar?banco=${encodeURIComponent(banco)}`, {
+    method: "POST",
+    headers: { "Content-Type": "text/csv; charset=utf-8" },
+    body: contenido,
+  });
+}
+
+export function obtenerMovimientos(filtros?: {
+  banco?: string;
+  categoria?: string;
+  desde?: string;
+  hasta?: string;
+}): Promise<Movimiento[]> {
+  const params = new URLSearchParams();
+  if (filtros?.banco) params.set("banco", filtros.banco);
+  if (filtros?.categoria) params.set("categoria", filtros.categoria);
+  if (filtros?.desde) params.set("desde", filtros.desde);
+  if (filtros?.hasta) params.set("hasta", filtros.hasta);
+  const qs = params.toString();
+  return pedirJson<Movimiento[]>(qs ? `/movimientos?${qs}` : "/movimientos");
+}
+
+export function corregirCategoria(
+  id: number,
+  categoria: string,
+  recordar: boolean
+): Promise<Movimiento> {
+  return pedirJson<Movimiento>(`/movimientos/${id}/categoria`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ categoria, recordar }),
+  });
+}
+
+export function obtenerResumen(filtros?: {
+  desde?: string;
+  hasta?: string;
+}): Promise<Resumen> {
+  const params = new URLSearchParams();
+  if (filtros?.desde) params.set("desde", filtros.desde);
+  if (filtros?.hasta) params.set("hasta", filtros.hasta);
+  const qs = params.toString();
+  return pedirJson<Resumen>(qs ? `/resumen?${qs}` : "/resumen");
+}
+
+export function obtenerRecurrentes(): Promise<AnalisisRecurrentes> {
+  return pedirJson<AnalisisRecurrentes>("/recurrentes");
+}
+
+export function obtenerMetas(): Promise<MetaConProyeccion[]> {
+  return pedirJson<MetaConProyeccion[]>("/metas");
+}
+
+export function guardarMeta(payload: {
+  nombre: string;
+  objetivo: number;
+  ahorrado: number;
+  divisa: string;
+  fecha_objetivo: string;
+}): Promise<MetaConProyeccion> {
+  return pedirJson<MetaConProyeccion>("/metas", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function obtenerReglas(): Promise<Regla[]> {
+  return pedirJson<Regla[]>("/reglas");
+}
+
+export function guardarRegla(payload: {
+  patron: string;
+  categoria: string;
+  prioridad: number;
+}): Promise<RespuestaRegla> {
+  return pedirJson<RespuestaRegla>("/reglas", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
