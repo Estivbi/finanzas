@@ -13,6 +13,7 @@ use axum::http::StatusCode;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::{DateTime, NaiveDate};
+use nucleo::contexto_ia::construir_contexto_financiero;
 use nucleo::importadores::Importador;
 use nucleo::importadores::bbva::ImportadorBbva;
 use nucleo::importadores::revolut::ImportadorRevolut;
@@ -29,13 +30,19 @@ use crate::almacen::{
     Almacen, FiltroMovimientos, MetaPersistida, MovimientoPersistido, ReglaPersistida,
 };
 use crate::estaticos;
+use crate::llm::{ConfigLlm, EstadoLlm, MensajeChat, conversar, estado_desactivado};
 
-type Estado = Arc<Mutex<Almacen>>;
+struct EstadoApp {
+    almacen: Mutex<Almacen>,
+    llm: Option<ConfigLlm>,
+}
+
+type Estado = Arc<EstadoApp>;
 type ErrorHttp = (StatusCode, Json<ErrorApi>);
 
 #[derive(Debug, Serialize)]
 struct ErrorApi {
-    error: &'static str,
+    error: String,
 }
 
 #[derive(Deserialize)]
@@ -145,20 +152,42 @@ fn fecha_hoy_utc() -> NaiveDate {
         .unwrap_or(NaiveDate::MIN)
 }
 
-fn error_interno(mensaje: &'static str) -> ErrorHttp {
+fn error_interno(mensaje: impl Into<String>) -> ErrorHttp {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(ErrorApi { error: mensaje }),
+        Json(ErrorApi {
+            error: mensaje.into(),
+        }),
     )
 }
 
-fn error_peticion(mensaje: &'static str) -> ErrorHttp {
-    (StatusCode::BAD_REQUEST, Json(ErrorApi { error: mensaje }))
+fn error_peticion(mensaje: impl Into<String>) -> ErrorHttp {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ErrorApi {
+            error: mensaje.into(),
+        }),
+    )
+}
+
+#[derive(Deserialize)]
+struct CuerpoChat {
+    mensaje: String,
+    #[serde(default)]
+    historial: Vec<MensajeChat>,
+}
+
+#[derive(Debug, Serialize)]
+struct RespuestaChat {
+    respuesta: String,
 }
 
 /// Construye el router HTTP con los endpoints locales (sin CORS).
-pub fn router(almacen: Almacen) -> Router {
-    let estado: Estado = Arc::new(Mutex::new(almacen));
+pub fn router(almacen: Almacen, llm: Option<ConfigLlm>) -> Router {
+    let estado: Estado = Arc::new(EstadoApp {
+        almacen: Mutex::new(almacen),
+        llm,
+    });
 
     Router::new()
         .route(
@@ -173,6 +202,8 @@ pub fn router(almacen: Almacen) -> Router {
         .route("/recurrentes", get(obtener_recurrentes))
         .route("/metas", get(listar_metas).post(guardar_meta))
         .route("/sugerencias", get(obtener_sugerencias))
+        .route("/asistente/estado", get(estado_asistente))
+        .route("/asistente/chat", post(chat_asistente))
         .fallback(estaticos::servir_estatico)
         .with_state(estado)
 }
@@ -190,6 +221,7 @@ async fn importar(
 
     let (importados, duplicados) = {
         let mut almacen = estado
+            .almacen
             .lock()
             .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
         let reglas: Vec<_> = almacen
@@ -242,6 +274,7 @@ async fn listar_movimientos(
 
     let movimientos = {
         let almacen = estado
+            .almacen
             .lock()
             .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
         almacen
@@ -268,6 +301,7 @@ async fn obtener_resumen(
 
     let (persistidos, metas_pers) = {
         let almacen = estado
+            .almacen
             .lock()
             .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
         let movs = almacen
@@ -301,6 +335,7 @@ async fn actualizar_tipo(
 ) -> Result<Json<MovimientoPersistido>, ErrorHttp> {
     let actualizado = {
         let mut almacen = estado
+            .almacen
             .lock()
             .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
         almacen
@@ -312,7 +347,7 @@ async fn actualizar_tipo(
         return Err((
             StatusCode::NOT_FOUND,
             Json(ErrorApi {
-                error: "movimiento no encontrado",
+                error: "movimiento no encontrado".to_string(),
             }),
         ));
     };
@@ -326,6 +361,7 @@ async fn listar_reglas(
 ) -> Result<Json<Vec<ReglaPersistida>>, ErrorHttp> {
     let reglas = {
         let almacen = estado
+            .almacen
             .lock()
             .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
         almacen
@@ -347,6 +383,7 @@ async fn crear_regla(
 
     let (regla, movimientos_actualizados) = {
         let mut almacen = estado
+            .almacen
             .lock()
             .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
         almacen
@@ -376,6 +413,7 @@ async fn corregir_categoria(
 
     let actualizado = {
         let mut almacen = estado
+            .almacen
             .lock()
             .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
         almacen
@@ -387,7 +425,7 @@ async fn corregir_categoria(
         return Err((
             StatusCode::NOT_FOUND,
             Json(ErrorApi {
-                error: "movimiento no encontrado",
+                error: "movimiento no encontrado".to_string(),
             }),
         ));
     };
@@ -404,6 +442,7 @@ async fn obtener_recurrentes(
 ) -> Result<Json<AnalisisRecurrentes>, ErrorHttp> {
     let persistidos = {
         let almacen = estado
+            .almacen
             .lock()
             .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
         almacen
@@ -424,6 +463,7 @@ async fn listar_metas(
     let hoy = query.fecha.unwrap_or_else(fecha_hoy_utc);
     let (metas, persistidos) = {
         let almacen = estado
+            .almacen
             .lock()
             .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
         let metas = almacen
@@ -477,6 +517,7 @@ async fn guardar_meta(
 
     let (meta, persistidos) = {
         let mut almacen = estado
+            .almacen
             .lock()
             .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
         let meta = almacen
@@ -503,6 +544,7 @@ async fn obtener_sugerencias(
     let hoy = query.fecha.unwrap_or_else(fecha_hoy_utc);
     let (persistidos, metas_pers) = {
         let almacen = estado
+            .almacen
             .lock()
             .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
         let movs = almacen
@@ -522,13 +564,87 @@ async fn obtener_sugerencias(
     Ok(Json(sugerencias))
 }
 
+async fn estado_asistente(State(estado): State<Estado>) -> Json<EstadoLlm> {
+    let info = estado
+        .llm
+        .as_ref()
+        .map(ConfigLlm::estado)
+        .unwrap_or_else(estado_desactivado);
+    Json(info)
+}
+
+async fn chat_asistente(
+    State(estado): State<Estado>,
+    Json(cuerpo): Json<CuerpoChat>,
+) -> Result<Json<RespuestaChat>, ErrorHttp> {
+    let mensaje = cuerpo.mensaje.trim();
+    if mensaje.is_empty() {
+        return Err(error_peticion("el mensaje no puede estar vacío"));
+    }
+
+    let Some(config_llm) = estado.llm.clone() else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorApi {
+                error: "Asistente IA desactivado. Configura FINANZAS_LLM_URL, FINANZAS_LLM_MODEL y (si aplica) FINANZAS_LLM_API_KEY antes de arrancar el servidor.".to_string(),
+            }),
+        ));
+    };
+
+    let hoy = fecha_hoy_utc();
+    let contexto = {
+        let almacen = estado
+            .almacen
+            .lock()
+            .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
+        let persistidos = almacen
+            .listar_movimientos(&FiltroMovimientos::default())
+            .map_err(|_| error_interno("no se pudieron consultar los movimientos"))?;
+        let metas_pers = almacen
+            .listar_metas()
+            .map_err(|_| error_interno("no se pudieron consultar las metas"))?;
+
+        let movimientos: Vec<_> = persistidos.into_iter().map(|m| m.movimiento).collect();
+        let metas: Vec<_> = metas_pers.into_iter().map(|m| m.meta).collect();
+        let resumen = calcular_resumen(&movimientos);
+        let capacidad = calcular_capacidad_mensual(&movimientos, &metas, hoy);
+        let recurrentes = analizar_recurrentes(&movimientos);
+        let metas_proy: Vec<_> = metas
+            .iter()
+            .map(|m| {
+                let ahorro = ahorro_mensual_medio(&movimientos, &m.divisa);
+                (m.clone(), proyectar_meta(m, ahorro, hoy))
+            })
+            .collect();
+        let sugerencias = generar_sugerencias(&movimientos, &metas, hoy);
+
+        construir_contexto_financiero(
+            &resumen,
+            &capacidad,
+            &recurrentes,
+            &metas_proy,
+            &sugerencias,
+        )
+    };
+
+    let respuesta = conversar(&config_llm, &contexto, &cuerpo.historial, mensaje)
+        .await
+        .map_err(|err| (StatusCode::BAD_GATEWAY, Json(ErrorApi { error: err })))?;
+
+    eprintln!("POST /asistente/chat ok");
+    Ok(Json(RespuestaChat { respuesta }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
     async fn flujo_completo_importar_categorizar_corregir_y_recordar() {
-        let estado: Estado = Arc::new(Mutex::new(Almacen::en_memoria().expect("BD en memoria")));
+        let estado: Estado = Arc::new(EstadoApp {
+            almacen: Mutex::new(Almacen::en_memoria().expect("BD en memoria")),
+            llm: None,
+        });
 
         let rev_csv = Bytes::from_static(include_bytes!("../../../fixtures/revolut_ejemplo.csv"));
         let bbva_csv = Bytes::from_static(include_bytes!("../../../fixtures/bbva_ejemplo.csv"));
@@ -716,9 +832,26 @@ mod tests {
             .expect("obtener recurrentes");
         assert!(!rec.por_divisa.is_empty());
 
-        let Json(sugs) = obtener_sugerencias(State(estado), Query(QueryMetas { fecha: Some(hoy) }))
-            .await
-            .expect("obtener sugerencias");
+        let Json(sugs) = obtener_sugerencias(
+            State(Arc::clone(&estado)),
+            Query(QueryMetas { fecha: Some(hoy) }),
+        )
+        .await
+        .expect("obtener sugerencias");
         assert!(!sugs.is_empty());
+
+        let Json(est_ia) = estado_asistente(State(Arc::clone(&estado))).await;
+        assert!(!est_ia.activo);
+
+        let err_chat = chat_asistente(
+            State(estado),
+            Json(CuerpoChat {
+                mensaje: "¿Cómo voy este mes?".to_string(),
+                historial: Vec::new(),
+            }),
+        )
+        .await
+        .expect_err("debe devolver 503 si IA está desactivada");
+        assert_eq!(err_chat.0, StatusCode::SERVICE_UNAVAILABLE);
     }
 }

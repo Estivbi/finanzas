@@ -4,6 +4,7 @@
 //! (importación, categorización, metas y sugerencias) se puedan probar de forma
 //! determinista y rápida sin levantar servidor ni base de datos.
 
+pub mod contexto_ia;
 pub mod importadores;
 pub mod metas;
 pub mod modelo;
