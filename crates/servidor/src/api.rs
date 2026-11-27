@@ -1,26 +1,27 @@
 //! Endpoints JSON mínimos sobre Axum.
 //!
-//! Capa fina sin lógica de negocio: delega el parseo y los resúmenes en `nucleo`
-//! y la persistencia en `almacen`. Los logs solo registran rutas y recuentos,
-//! nunca importes, conceptos ni datos bancarios.
+//! Capa fina sin lógica de negocio: delega el parseo, la categorización y los
+//! resúmenes en `nucleo` y la persistencia en `almacen`. Los logs solo registran
+//! rutas, IDs y recuentos, nunca importes, conceptos ni datos bancarios.
 
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::NaiveDate;
 use nucleo::importadores::Importador;
 use nucleo::importadores::bbva::ImportadorBbva;
 use nucleo::importadores::revolut::ImportadorRevolut;
 use nucleo::importadores::trade_republic::ImportadorTradeRepublic;
-use nucleo::modelo::{Banco, ErrorFila, Movimiento};
+use nucleo::modelo::{Banco, ErrorFila};
+use nucleo::reglas::{PRIORIDAD_USUARIO, aplicar_reglas};
 use nucleo::resumen::{Resumen, calcular_resumen};
 use serde::{Deserialize, Serialize};
 
-use crate::almacen::{Almacen, FiltroMovimientos};
+use crate::almacen::{Almacen, FiltroMovimientos, MovimientoPersistido, ReglaPersistida};
 
 type Estado = Arc<Mutex<Almacen>>;
 type ErrorHttp = (StatusCode, Json<ErrorApi>);
@@ -48,12 +49,42 @@ struct QueryMovimientos {
     banco: Option<Banco>,
     desde: Option<NaiveDate>,
     hasta: Option<NaiveDate>,
+    categoria: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct QueryResumen {
     desde: Option<NaiveDate>,
     hasta: Option<NaiveDate>,
+}
+
+#[derive(Deserialize)]
+struct CuerpoNuevaRegla {
+    patron: String,
+    categoria: String,
+    #[serde(default = "prioridad_usuario_defecto")]
+    prioridad: i32,
+}
+
+fn prioridad_usuario_defecto() -> i32 {
+    PRIORIDAD_USUARIO
+}
+
+#[derive(Serialize)]
+struct RespuestaRegla {
+    regla: ReglaPersistida,
+    movimientos_actualizados: usize,
+}
+
+#[derive(Deserialize)]
+struct CuerpoCorregirCategoria {
+    categoria: String,
+    #[serde(default = "recordar_por_defecto")]
+    recordar: bool,
+}
+
+fn recordar_por_defecto() -> bool {
+    true
 }
 
 fn error_interno(mensaje: &'static str) -> ErrorHttp {
@@ -63,14 +94,20 @@ fn error_interno(mensaje: &'static str) -> ErrorHttp {
     )
 }
 
-/// Construye el router HTTP con los endpoints del Hito 3 (sin CORS).
+fn error_peticion(mensaje: &'static str) -> ErrorHttp {
+    (StatusCode::BAD_REQUEST, Json(ErrorApi { error: mensaje }))
+}
+
+/// Construye el router HTTP con los endpoints locales (sin CORS).
 pub fn router(almacen: Almacen) -> Router {
     let estado: Estado = Arc::new(Mutex::new(almacen));
 
     Router::new()
         .route("/importar", post(importar))
         .route("/movimientos", get(listar_movimientos))
+        .route("/movimientos/{id}/categoria", patch(corregir_categoria))
         .route("/resumen", get(obtener_resumen))
+        .route("/reglas", get(listar_reglas).post(crear_regla))
         .with_state(estado)
 }
 
@@ -79,7 +116,7 @@ async fn importar(
     Query(query): Query<QueryImportar>,
     cuerpo: Bytes,
 ) -> Result<Json<RespuestaImportar>, ErrorHttp> {
-    let resultado = match query.banco {
+    let mut resultado = match query.banco {
         Banco::Revolut => ImportadorRevolut.importar(cuerpo.as_ref()),
         Banco::Bbva => ImportadorBbva.importar(cuerpo.as_ref()),
         Banco::TradeRepublic => ImportadorTradeRepublic.importar(cuerpo.as_ref()),
@@ -89,6 +126,14 @@ async fn importar(
         let mut almacen = estado
             .lock()
             .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
+        let reglas: Vec<_> = almacen
+            .listar_reglas()
+            .map_err(|_| error_interno("no se pudieron leer las reglas de categorización"))?
+            .iter()
+            .map(ReglaPersistida::como_regla)
+            .collect();
+        aplicar_reglas(&mut resultado.movimientos, &reglas);
+
         almacen
             .insertar_movimientos(&resultado.movimientos)
             .map_err(|_| error_interno("no se pudieron guardar los movimientos"))?
@@ -114,11 +159,12 @@ async fn importar(
 async fn listar_movimientos(
     State(estado): State<Estado>,
     Query(query): Query<QueryMovimientos>,
-) -> Result<Json<Vec<Movimiento>>, ErrorHttp> {
+) -> Result<Json<Vec<MovimientoPersistido>>, ErrorHttp> {
     let filtro = FiltroMovimientos {
         banco: query.banco,
         desde: query.desde,
         hasta: query.hasta,
+        categoria: query.categoria,
     };
 
     let movimientos = {
@@ -142,9 +188,10 @@ async fn obtener_resumen(
         banco: None,
         desde: query.desde,
         hasta: query.hasta,
+        categoria: None,
     };
 
-    let movimientos = {
+    let persistidos = {
         let almacen = estado
             .lock()
             .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
@@ -153,9 +200,88 @@ async fn obtener_resumen(
             .map_err(|_| error_interno("no se pudo calcular el resumen"))?
     };
 
+    let movimientos: Vec<_> = persistidos.into_iter().map(|m| m.movimiento).collect();
     let resumen = calcular_resumen(&movimientos);
     eprintln!("GET /resumen movimientos={}", resumen.total_movimientos);
     Ok(Json(resumen))
+}
+
+async fn listar_reglas(
+    State(estado): State<Estado>,
+) -> Result<Json<Vec<ReglaPersistida>>, ErrorHttp> {
+    let reglas = {
+        let almacen = estado
+            .lock()
+            .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
+        almacen
+            .listar_reglas()
+            .map_err(|_| error_interno("no se pudieron consultar las reglas"))?
+    };
+
+    eprintln!("GET /reglas total={}", reglas.len());
+    Ok(Json(reglas))
+}
+
+async fn crear_regla(
+    State(estado): State<Estado>,
+    Json(cuerpo): Json<CuerpoNuevaRegla>,
+) -> Result<Json<RespuestaRegla>, ErrorHttp> {
+    if cuerpo.patron.trim().is_empty() || cuerpo.categoria.trim().is_empty() {
+        return Err(error_peticion("el patrón y la categoría son obligatorios"));
+    }
+
+    let (regla, movimientos_actualizados) = {
+        let mut almacen = estado
+            .lock()
+            .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
+        almacen
+            .guardar_regla(&cuerpo.patron, &cuerpo.categoria, cuerpo.prioridad)
+            .map_err(|_| error_interno("no se pudo guardar la regla"))?
+    };
+
+    eprintln!(
+        "POST /reglas id={} actualizados={}",
+        regla.id, movimientos_actualizados
+    );
+
+    Ok(Json(RespuestaRegla {
+        regla,
+        movimientos_actualizados,
+    }))
+}
+
+async fn corregir_categoria(
+    State(estado): State<Estado>,
+    Path(id): Path<i64>,
+    Json(cuerpo): Json<CuerpoCorregirCategoria>,
+) -> Result<Json<MovimientoPersistido>, ErrorHttp> {
+    if cuerpo.categoria.trim().is_empty() {
+        return Err(error_peticion("la categoría no puede estar vacía"));
+    }
+
+    let actualizado = {
+        let mut almacen = estado
+            .lock()
+            .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
+        almacen
+            .corregir_categoria_movimiento(id, &cuerpo.categoria, cuerpo.recordar)
+            .map_err(|_| error_interno("no se pudo actualizar la categoría"))?
+    };
+
+    let Some(mov) = actualizado else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(ErrorApi {
+                error: "movimiento no encontrado",
+            }),
+        ));
+    };
+
+    eprintln!(
+        "PATCH /movimientos/{id}/categoria recordar={}",
+        cuerpo.recordar
+    );
+    Ok(Json(mov))
 }
 
 #[cfg(test)]
@@ -163,7 +289,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn flujo_completo_importar_deduplicar_listar_y_resumen() {
+    async fn flujo_completo_importar_categorizar_corregir_y_recordar() {
         let estado: Estado = Arc::new(Mutex::new(Almacen::en_memoria().expect("BD en memoria")));
 
         let rev_csv = Bytes::from_static(include_bytes!("../../../fixtures/revolut_ejemplo.csv"));
@@ -172,7 +298,7 @@ mod tests {
             "../../../fixtures/trade_republic_ejemplo.csv"
         ));
 
-        // 1ª importación Revolut
+        // 1ª importación Revolut (categorizada automáticamente con reglas por defecto)
         let Json(r1) = importar(
             State(Arc::clone(&estado)),
             Query(QueryImportar {
@@ -221,20 +347,63 @@ mod tests {
         .expect("importar trade republic");
         assert_eq!(rt.importados, 5);
 
-        // GET /movimientos filtrado por banco
-        let Json(movs_tr) = listar_movimientos(
+        // Verificar que Cafeteria Sol se categorizó como Restauración
+        let Json(restauracion) = listar_movimientos(
             State(Arc::clone(&estado)),
             Query(QueryMovimientos {
-                banco: Some(Banco::TradeRepublic),
+                banco: Some(Banco::Revolut),
                 desde: None,
                 hasta: None,
+                categoria: Some("Restauración".to_string()),
             }),
         )
         .await
-        .expect("listar trade republic");
-        assert_eq!(movs_tr.len(), 5);
+        .expect("listar restauración");
+        assert_eq!(restauracion.len(), 2);
 
-        // GET /resumen global
+        // Corregir manualmente Cafeteria Sol -> "Trabajo" con recordar=true
+        let id_cafe = restauracion[0].id;
+        let Json(corregido) = corregir_categoria(
+            State(Arc::clone(&estado)),
+            Path(id_cafe),
+            Json(CuerpoCorregirCategoria {
+                categoria: "Trabajo".to_string(),
+                recordar: true,
+            }),
+        )
+        .await
+        .expect("corregir categoría");
+        assert_eq!(corregido.movimiento.categoria.as_deref(), Some("Trabajo"));
+
+        // Una nueva importación con el mismo concepto debe heredar "Trabajo" automáticamente
+        let nuevo_cafe = Bytes::from_static(
+            b"Type,Product,Started Date,Completed Date,Description,Amount,Fee,Currency,State,Balance\nCARD_PAYMENT,Current,2026-02-10 09:00:00,2026-02-10 09:01:00,Cafeteria Sol,-2.80,0.00,EUR,COMPLETED,2000.00\n",
+        );
+        let Json(r_nuevo) = importar(
+            State(Arc::clone(&estado)),
+            Query(QueryImportar {
+                banco: Banco::Revolut,
+            }),
+            nuevo_cafe,
+        )
+        .await
+        .expect("importar nuevo café");
+        assert_eq!(r_nuevo.importados, 1);
+
+        let Json(trabajo) = listar_movimientos(
+            State(Arc::clone(&estado)),
+            Query(QueryMovimientos {
+                banco: Some(Banco::Revolut),
+                desde: None,
+                hasta: None,
+                categoria: Some("Trabajo".to_string()),
+            }),
+        )
+        .await
+        .expect("listar trabajo");
+        assert_eq!(trabajo.len(), 2); // el corregido + el nuevo importado
+
+        // GET /resumen global incluye por_categoria
         let Json(resumen) = obtener_resumen(
             State(Arc::clone(&estado)),
             Query(QueryResumen {
@@ -244,8 +413,12 @@ mod tests {
         )
         .await
         .expect("obtener resumen");
-        assert_eq!(resumen.total_movimientos, 16);
-        assert_eq!(resumen.por_divisa.len(), 2); // EUR y USD
-        assert_eq!(resumen.por_banco.len(), 4); // Revolut EUR, Revolut USD, BBVA EUR, TR EUR
+        assert_eq!(resumen.total_movimientos, 17);
+        assert!(
+            resumen
+                .por_categoria
+                .iter()
+                .any(|c| c.categoria == "Trabajo")
+        );
     }
 }

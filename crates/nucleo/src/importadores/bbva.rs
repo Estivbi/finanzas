@@ -220,6 +220,7 @@ impl Importador for ImportadorBbva {
                 comision: Dinero::CERO,
                 divisa,
                 concepto,
+                categoria: None,
                 huella: String::new(),
             });
         }

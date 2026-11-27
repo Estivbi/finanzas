@@ -196,6 +196,7 @@ pub struct Movimiento {
     pub comision: Dinero,
     pub divisa: String,
     pub concepto: String,
+    pub categoria: Option<String>,
     /// Clave determinista para deduplicación idempotente entre importaciones.
     pub huella: String,
 }

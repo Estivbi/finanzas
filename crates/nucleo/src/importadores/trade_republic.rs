@@ -142,6 +142,7 @@ impl Importador for ImportadorTradeRepublic {
                 comision: Dinero::CERO,
                 divisa,
                 concepto,
+                categoria: None,
                 huella: String::new(),
             });
         }

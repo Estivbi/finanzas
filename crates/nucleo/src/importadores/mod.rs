@@ -98,6 +98,7 @@ mod tests {
             comision: Dinero::CERO,
             divisa: "EUR".to_string(),
             concepto: concepto.to_string(),
+            categoria: None,
             huella: String::new(),
         }
     }
