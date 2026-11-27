@@ -6,6 +6,7 @@
 
 pub mod importadores;
 pub mod modelo;
+pub mod resumen;
 
 /// Versión del crate `nucleo`, expuesta para verificar el enlazado del workspace.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

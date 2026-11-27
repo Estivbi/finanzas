@@ -7,11 +7,16 @@
 use std::fmt;
 
 use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
 
 /// Importe monetario exacto en céntimos con signo (`+` ingreso, `-` gasto).
 ///
 /// Invariante: ningún valor pasa jamás por coma flotante (`f32`/`f64`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+/// Se serializa como entero en céntimos (`i64`).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(transparent)]
 pub struct Dinero(i64);
 
 impl Dinero {
@@ -148,7 +153,8 @@ impl fmt::Display for Dinero {
 }
 
 /// Entidad bancaria soportada por el sistema.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Banco {
     Revolut,
     Bbva,
@@ -163,6 +169,15 @@ impl Banco {
             Self::TradeRepublic => "trade_republic",
         }
     }
+
+    pub fn desde_codigo(codigo: &str) -> Option<Self> {
+        match codigo {
+            "revolut" => Some(Self::Revolut),
+            "bbva" => Some(Self::Bbva),
+            "trade_republic" => Some(Self::TradeRepublic),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for Banco {
@@ -172,7 +187,7 @@ impl fmt::Display for Banco {
 }
 
 /// Movimiento bancario normalizado a un modelo común para todos los bancos.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Movimiento {
     pub banco: Banco,
     pub cuenta: String,
@@ -188,7 +203,7 @@ pub struct Movimiento {
 /// Error localizado en una fila concreta durante la importación.
 ///
 /// Invariante de privacidad: no almacena ni imprime importes, conceptos ni IBAN.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ErrorFila {
     pub fila: usize,
     pub columna: &'static str,
