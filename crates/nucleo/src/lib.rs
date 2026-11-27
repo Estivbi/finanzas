@@ -10,6 +10,7 @@ pub mod modelo;
 pub mod recurrentes;
 pub mod reglas;
 pub mod resumen;
+pub mod sugerencias;
 
 /// Versión del crate `nucleo`, expuesta para verificar el enlazado del workspace.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
