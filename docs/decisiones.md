@@ -43,7 +43,7 @@ Cada decisión incluye contexto, alternativas descartadas, decisión adoptada y 
 ## 0003 - Importadores BBVA y Trade Republic, formato europeo y aplazamiento de xlsx/PDF
 - **Fecha:** 2026-11-27
 - **Estado:** Aceptada
-- **Contexto:** El Hito 2 unifica los tres bancos (`Revolut`, `BBVA`, `Trade Republic`) en un mismo modelo `Movimiento` antes de contar con exportaciones reales anonimizadas de Carol.
+- **Contexto:** El Hito 2 unifica los tres bancos (`Revolut`, `BBVA`, `Trade Republic`) en un mismo modelo `Movimiento` antes de contar con exportaciones reales anonimizadas.
 - **Decisión:**
   - Añadir `Dinero::parsear_europeo` validando estrictamente grupos de 3 dígitos tras cada `.` de miles antes de delegar en `parsear_decimal(..., ',')`.
   - En `ImportadorBbva`, localizar dinámicamente la línea de cabecera saltando líneas previas de metadatos y conservando el número de línea físico real del archivo para `ErrorFila`.

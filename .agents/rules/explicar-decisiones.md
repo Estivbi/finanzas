@@ -4,7 +4,7 @@ trigger: always_on
 
 # Cómo explicar el trabajo
 
-Carol es desarrolladora full stack con nivel avanzado. No expliques sintaxis ni conceptos básicos de Rust. Explica las decisiones.
+Explica las decisiones técnicas y arquitectónicas, no sintaxis ni conceptos básicos del lenguaje.
 
 - **Antes de cada paso:** qué vas a hacer, por qué así y qué alternativa descartaste.
 - **En el código:** comenta el porqué de cada módulo y función: qué problema resuelve, qué invariante mantiene, por qué esa estructura de datos. No comentes lo que ya dice la línea.
