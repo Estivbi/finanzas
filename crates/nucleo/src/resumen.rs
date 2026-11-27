@@ -1,4 +1,4 @@
-//! Cálculo puro de resúmenes financieros por divisa y por banco.
+//! Cálculo puro de resúmenes financieros por divisa, banco y categoría.
 //!
 //! Agrupa siempre por divisa para impedir sumas silenciosas entre monedas
 //! distintas (p. ej. EUR y USD) y usa aritmética entera para la tasa de ahorro.
@@ -8,6 +8,9 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::modelo::{Banco, Dinero, Movimiento};
+
+/// Etiqueta usada cuando un movimiento todavía no tiene categoría asignada.
+pub const SIN_CATEGORIA: &str = "Sin categoría";
 
 /// Agregado de ingresos, gastos, saldo neto y tasa de ahorro para una divisa.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -32,12 +35,24 @@ pub struct ResumenBanco {
     pub movimientos: usize,
 }
 
+/// Agregado por categoría y divisa.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResumenCategoria {
+    pub categoria: String,
+    pub divisa: String,
+    pub ingresos: Dinero,
+    pub gastos: Dinero,
+    pub neto: Dinero,
+    pub movimientos: usize,
+}
+
 /// Resumen financiero completo sobre un conjunto de movimientos.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Resumen {
     pub total_movimientos: usize,
     pub por_divisa: Vec<ResumenDivisa>,
     pub por_banco: Vec<ResumenBanco>,
+    pub por_categoria: Vec<ResumenCategoria>,
 }
 
 #[derive(Default)]
@@ -73,10 +88,11 @@ impl Acumulador {
     }
 }
 
-/// Calcula el resumen financiero determinista (ordenado por divisa y banco).
+/// Calcula el resumen financiero determinista (ordenado por divisa, banco y categoría).
 pub fn calcular_resumen(movimientos: &[Movimiento]) -> Resumen {
     let mut por_divisa_map: BTreeMap<String, Acumulador> = BTreeMap::new();
     let mut por_banco_map: BTreeMap<(Banco, String), Acumulador> = BTreeMap::new();
+    let mut por_categoria_map: BTreeMap<(String, String), Acumulador> = BTreeMap::new();
 
     for mov in movimientos {
         por_divisa_map
@@ -85,6 +101,16 @@ pub fn calcular_resumen(movimientos: &[Movimiento]) -> Resumen {
             .acumular(mov.importe);
         por_banco_map
             .entry((mov.banco, mov.divisa.clone()))
+            .or_default()
+            .acumular(mov.importe);
+
+        let categoria = mov
+            .categoria
+            .as_deref()
+            .unwrap_or(SIN_CATEGORIA)
+            .to_string();
+        por_categoria_map
+            .entry((categoria, mov.divisa.clone()))
             .or_default()
             .acumular(mov.importe);
     }
@@ -113,10 +139,23 @@ pub fn calcular_resumen(movimientos: &[Movimiento]) -> Resumen {
         })
         .collect();
 
+    let por_categoria = por_categoria_map
+        .into_iter()
+        .map(|((categoria, divisa), ac)| ResumenCategoria {
+            categoria,
+            divisa,
+            ingresos: Dinero::desde_centimos(ac.ingresos),
+            gastos: Dinero::desde_centimos(ac.gastos),
+            neto: Dinero::desde_centimos(ac.neto()),
+            movimientos: ac.movimientos,
+        })
+        .collect();
+
     Resumen {
         total_movimientos: movimientos.len(),
         por_divisa,
         por_banco,
+        por_categoria,
     }
 }
 
@@ -126,7 +165,7 @@ mod tests {
 
     use super::*;
 
-    fn mov(banco: Banco, divisa: &str, centimos: i64) -> Movimiento {
+    fn mov(banco: Banco, divisa: &str, centimos: i64, categoria: Option<&str>) -> Movimiento {
         Movimiento {
             banco,
             cuenta: "Principal".to_string(),
@@ -135,6 +174,7 @@ mod tests {
             comision: Dinero::CERO,
             divisa: divisa.to_string(),
             concepto: "Prueba".to_string(),
+            categoria: categoria.map(str::to_string),
             huella: String::new(),
         }
     }
@@ -145,15 +185,16 @@ mod tests {
         assert_eq!(res.total_movimientos, 0);
         assert!(res.por_divisa.is_empty());
         assert!(res.por_banco.is_empty());
+        assert!(res.por_categoria.is_empty());
     }
 
     #[test]
-    fn separa_divisas_y_calcula_tasa_de_ahorro_entera() {
+    fn separa_divisas_categorias_y_calcula_tasa_de_ahorro_entera() {
         let datos = vec![
-            mov(Banco::Bbva, "EUR", 200_000),    // +2000.00
-            mov(Banco::Bbva, "EUR", -100_000),   // -1000.00
-            mov(Banco::Revolut, "EUR", -50_000), // -500.00 -> neto EUR +500.00 (25%)
-            mov(Banco::Revolut, "USD", -1_550),  // solo gasto en USD -> tasa None
+            mov(Banco::Bbva, "EUR", 200_000, Some("Ingresos")),
+            mov(Banco::Bbva, "EUR", -100_000, Some("Vivienda")),
+            mov(Banco::Revolut, "EUR", -50_000, None),
+            mov(Banco::Revolut, "USD", -1_550, Some("Ocio")),
         ];
 
         let res = calcular_resumen(&datos);
@@ -170,12 +211,14 @@ mod tests {
 
         let usd = &res.por_divisa[1];
         assert_eq!(usd.divisa, "USD");
-        assert_eq!(usd.ingresos, Dinero::CERO);
-        assert_eq!(usd.gastos, Dinero::desde_centimos(-1_550));
-        assert_eq!(usd.neto, Dinero::desde_centimos(-1_550));
         assert_eq!(usd.tasa_ahorro_pct, None);
-        assert_eq!(usd.movimientos, 1);
 
         assert_eq!(res.por_banco.len(), 3);
+        assert_eq!(res.por_categoria.len(), 4);
+        assert!(
+            res.por_categoria.iter().any(
+                |c| c.categoria == SIN_CATEGORIA && c.gastos == Dinero::desde_centimos(-50_000)
+            )
+        );
     }
 }

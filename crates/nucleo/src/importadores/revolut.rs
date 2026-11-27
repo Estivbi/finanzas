@@ -204,6 +204,7 @@ impl Importador for ImportadorRevolut {
                 comision,
                 divisa,
                 concepto,
+                categoria: None,
                 huella: String::new(),
             });
         }

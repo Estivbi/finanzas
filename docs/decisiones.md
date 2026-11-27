@@ -71,3 +71,19 @@ Cada decisión incluye contexto, alternativas descartadas, decisión adoptada y 
   - *`multipart/form-data` + `tower-http`:* Añaden dependencias y superficie innecesaria cuando `curl --data-binary` y `fetch` envían el cuerpo directo.
   - *`tracing` / `tracing-subscriber` en Hito 3:* `eprintln!` con recuentos y rutas es suficiente sin meter otra capa de configuración.
 - **Consecuencias:** Binario autocontenido con SQLite embebido, tests en memoria rápidos y API local minimalista libre de fugas de datos sensibles en logs.
+
+---
+
+## 0005 - Categorización por subcadena normalizada y corrección manual recordada (Hito 4)
+- **Fecha:** 2026-11-27
+- **Estado:** Aceptada
+- **Contexto:** El Hito 4 introduce categorización por reglas editables, correcciones manuales que se recuerdan en futuras importaciones y desglose por categoría en los resúmenes.
+- **Decisión:**
+  - Categorización determinista por subcadena sobre `normalizar_concepto`, resolviendo empates por `(prioridad DESC, longitud_patron DESC)` sin añadir el crate `regex`.
+  - Jerarquía de prioridades: reglas iniciales (`0`), reglas de usuario (`10`), correcciones manuales recordadas (`100`).
+  - Mantener `nucleo::Movimiento` sin `id` de base de datos, envolviéndolo en `MovimientoPersistido { id, #[serde(flatten)] movimiento }` dentro de `servidor`.
+  - Migración SQLite `user_version` v1 → v2 añadiendo `movimientos.categoria` y tabla `reglas` precargada con `reglas_por_defecto()`.
+- **Alternativas descartadas:**
+  - *Motor `regex`:* Sobreingeniería para nombres de comercios personales; añade compilación y posibles errores de sintaxis al editar reglas.
+  - *Añadir `id: Option<i64>` en `nucleo::Movimiento`:* Acoplaría el dominio puro a detalles de SQLite.
+- **Consecuencias:** Cero dependencias nuevas, reglas predecibles y editables en caliente, y aprendizaje automático de correcciones manuales en futuras importaciones.

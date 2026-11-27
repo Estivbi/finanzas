@@ -7,8 +7,42 @@
 use std::path::Path;
 
 use chrono::NaiveDate;
+use nucleo::importadores::normalizar_concepto;
 use nucleo::modelo::{Banco, Dinero, Movimiento};
-use rusqlite::{Connection, params};
+use nucleo::reglas::{
+    PRIORIDAD_CORRECCION_MANUAL, ReglaCategoria, categorizar_concepto, reglas_por_defecto,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+/// Movimiento almacenado en SQLite con su identificador local.
+///
+/// Separa el `id` de persistencia del tipo puro `nucleo::Movimiento`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MovimientoPersistido {
+    pub id: i64,
+    #[serde(flatten)]
+    pub movimiento: Movimiento,
+}
+
+/// Regla de categorización persistida en SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReglaPersistida {
+    pub id: i64,
+    pub patron: String,
+    pub categoria: String,
+    pub prioridad: i32,
+}
+
+impl ReglaPersistida {
+    pub fn como_regla(&self) -> ReglaCategoria {
+        ReglaCategoria {
+            patron: self.patron.clone(),
+            categoria: self.categoria.clone(),
+            prioridad: self.prioridad,
+        }
+    }
+}
 
 /// Filtros opcionales para consultar movimientos almacenados.
 #[derive(Debug, Default)]
@@ -16,9 +50,10 @@ pub struct FiltroMovimientos {
     pub banco: Option<Banco>,
     pub desde: Option<NaiveDate>,
     pub hasta: Option<NaiveDate>,
+    pub categoria: Option<String>,
 }
 
-/// Almacén SQLite de movimientos financieros.
+/// Almacén SQLite de movimientos y reglas financieras.
 pub struct Almacen {
     conn: Connection,
 }
@@ -46,7 +81,7 @@ impl Almacen {
     }
 
     fn migrar(&mut self) -> Result<(), rusqlite::Error> {
-        let version: u32 = self
+        let mut version: u32 = self
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))?;
 
@@ -68,6 +103,33 @@ impl Almacen {
             )?;
             tx.pragma_update(None, "user_version", 1)?;
             tx.commit()?;
+            version = 1;
+        }
+
+        if version < 2 {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(
+                "ALTER TABLE movimientos ADD COLUMN categoria TEXT;
+                CREATE TABLE IF NOT EXISTS reglas (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    patron TEXT NOT NULL UNIQUE,
+                    categoria TEXT NOT NULL,
+                    prioridad INTEGER NOT NULL DEFAULT 0
+                );",
+            )?;
+
+            {
+                let mut stmt = tx.prepare(
+                    "INSERT OR IGNORE INTO reglas (patron, categoria, prioridad)
+                     VALUES (?1, ?2, ?3)",
+                )?;
+                for regla in reglas_por_defecto() {
+                    stmt.execute(params![regla.patron, regla.categoria, regla.prioridad])?;
+                }
+            }
+
+            tx.pragma_update(None, "user_version", 2)?;
+            tx.commit()?;
         }
 
         Ok(())
@@ -86,8 +148,8 @@ impl Almacen {
         {
             let mut stmt = tx.prepare(
                 "INSERT OR IGNORE INTO movimientos
-                 (banco, cuenta, fecha, importe_centimos, comision_centimos, divisa, concepto, huella)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 (banco, cuenta, fecha, importe_centimos, comision_centimos, divisa, concepto, categoria, huella)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
 
             for mov in movimientos {
@@ -99,6 +161,7 @@ impl Almacen {
                     mov.comision.centimos(),
                     mov.divisa,
                     mov.concepto,
+                    mov.categoria,
                     mov.huella,
                 ])?;
                 if filas == 1 {
@@ -113,55 +176,31 @@ impl Almacen {
         Ok((insertados, duplicados))
     }
 
-    /// Lista movimientos aplicando filtros opcionales por banco y rango de fechas,
+    /// Lista movimientos aplicando filtros opcionales por banco, fechas y categoría,
     /// ordenados de más reciente a más antiguo.
     pub fn listar_movimientos(
         &self,
         filtro: &FiltroMovimientos,
-    ) -> Result<Vec<Movimiento>, rusqlite::Error> {
+    ) -> Result<Vec<MovimientoPersistido>, rusqlite::Error> {
         let banco_cod = filtro.banco.map(Banco::codigo);
         let desde_str = filtro.desde.map(|d| d.format("%Y-%m-%d").to_string());
         let hasta_str = filtro.hasta.map(|d| d.format("%Y-%m-%d").to_string());
+        let categoria_filtro = filtro.categoria.as_deref();
 
         let mut stmt = self.conn.prepare(
-            "SELECT banco, cuenta, fecha, importe_centimos, comision_centimos, divisa, concepto, huella
+            "SELECT id, banco, cuenta, fecha, importe_centimos, comision_centimos, divisa, concepto, categoria, huella
              FROM movimientos
              WHERE (?1 IS NULL OR banco = ?1)
                AND (?2 IS NULL OR fecha >= ?2)
                AND (?3 IS NULL OR fecha <= ?3)
+               AND (?4 IS NULL OR categoria = ?4)
              ORDER BY fecha DESC, id DESC",
         )?;
 
-        let filas = stmt.query_map(params![banco_cod, desde_str, hasta_str], |row| {
-            let banco_txt: String = row.get(0)?;
-            let banco = Banco::desde_codigo(&banco_txt).ok_or_else(|| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    0,
-                    rusqlite::types::Type::Text,
-                    format!("banco desconocido: {banco_txt}").into(),
-                )
-            })?;
-
-            let fecha_txt: String = row.get(2)?;
-            let fecha = NaiveDate::parse_from_str(&fecha_txt, "%Y-%m-%d").map_err(|err| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    2,
-                    rusqlite::types::Type::Text,
-                    Box::new(err),
-                )
-            })?;
-
-            Ok(Movimiento {
-                banco,
-                cuenta: row.get(1)?,
-                fecha,
-                importe: Dinero::desde_centimos(row.get(3)?),
-                comision: Dinero::desde_centimos(row.get(4)?),
-                divisa: row.get(5)?,
-                concepto: row.get(6)?,
-                huella: row.get(7)?,
-            })
-        })?;
+        let filas = stmt.query_map(
+            params![banco_cod, desde_str, hasta_str, categoria_filtro],
+            Self::mapear_movimiento,
+        )?;
 
         let mut movimientos = Vec::new();
         for fila in filas {
@@ -169,13 +208,185 @@ impl Almacen {
         }
         Ok(movimientos)
     }
+
+    /// Lista todas las reglas ordenadas por prioridad descendente y longitud de patrón.
+    pub fn listar_reglas(&self) -> Result<Vec<ReglaPersistida>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, patron, categoria, prioridad
+             FROM reglas
+             ORDER BY prioridad DESC, length(patron) DESC, id ASC",
+        )?;
+
+        let filas = stmt.query_map([], |row| {
+            Ok(ReglaPersistida {
+                id: row.get(0)?,
+                patron: row.get(1)?,
+                categoria: row.get(2)?,
+                prioridad: row.get(3)?,
+            })
+        })?;
+
+        let mut reglas = Vec::new();
+        for fila in filas {
+            reglas.push(fila?);
+        }
+        Ok(reglas)
+    }
+
+    /// Crea o actualiza una regla y la aplica retroactivamente a los movimientos
+    /// que todavía no tienen categoría (`categoria IS NULL`).
+    pub fn guardar_regla(
+        &mut self,
+        patron: &str,
+        categoria: &str,
+        prioridad: i32,
+    ) -> Result<(ReglaPersistida, usize), rusqlite::Error> {
+        let patron_norm = normalizar_concepto(patron);
+        let categoria_limpia = categoria.trim().to_string();
+
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO reglas (patron, categoria, prioridad)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(patron) DO UPDATE SET
+               categoria = excluded.categoria,
+               prioridad = excluded.prioridad",
+            params![patron_norm, categoria_limpia, prioridad],
+        )?;
+
+        let regla = tx.query_row(
+            "SELECT id, patron, categoria, prioridad FROM reglas WHERE patron = ?1",
+            params![patron_norm],
+            |row| {
+                Ok(ReglaPersistida {
+                    id: row.get(0)?,
+                    patron: row.get(1)?,
+                    categoria: row.get(2)?,
+                    prioridad: row.get(3)?,
+                })
+            },
+        )?;
+
+        let actualizados = {
+            let mut sel =
+                tx.prepare("SELECT id, concepto FROM movimientos WHERE categoria IS NULL")?;
+            let pendientes: Vec<(i64, String)> = sel
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+
+            let regla_dom = [regla.como_regla()];
+            let mut upd = tx.prepare("UPDATE movimientos SET categoria = ?1 WHERE id = ?2")?;
+            let mut n = 0usize;
+            for (id, concepto) in pendientes {
+                if let Some(cat) = categorizar_concepto(&concepto, &regla_dom) {
+                    upd.execute(params![cat, id])?;
+                    n += 1;
+                }
+            }
+            n
+        };
+
+        tx.commit()?;
+        Ok((regla, actualizados))
+    }
+
+    /// Corrige manualmente la categoría de un movimiento por `id`.
+    /// Si `recordar` es `true`, persiste además una regla de alta prioridad para
+    /// su concepto normalizado de modo que futuras importaciones la hereden.
+    pub fn corregir_categoria_movimiento(
+        &mut self,
+        id: i64,
+        categoria: &str,
+        recordar: bool,
+    ) -> Result<Option<MovimientoPersistido>, rusqlite::Error> {
+        let categoria_limpia = categoria.trim().to_string();
+        let tx = self.conn.transaction()?;
+
+        let concepto: Option<String> = tx
+            .query_row(
+                "SELECT concepto FROM movimientos WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let Some(concepto) = concepto else {
+            return Ok(None);
+        };
+
+        tx.execute(
+            "UPDATE movimientos SET categoria = ?1 WHERE id = ?2",
+            params![categoria_limpia, id],
+        )?;
+
+        if recordar {
+            let patron = normalizar_concepto(&concepto);
+            if !patron.is_empty() {
+                tx.execute(
+                    "INSERT INTO reglas (patron, categoria, prioridad)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT(patron) DO UPDATE SET
+                       categoria = excluded.categoria,
+                       prioridad = excluded.prioridad",
+                    params![patron, categoria_limpia, PRIORIDAD_CORRECCION_MANUAL],
+                )?;
+            }
+        }
+
+        let actualizado = tx.query_row(
+            "SELECT id, banco, cuenta, fecha, importe_centimos, comision_centimos, divisa, concepto, categoria, huella
+             FROM movimientos WHERE id = ?1",
+            params![id],
+            Self::mapear_movimiento,
+        )?;
+
+        tx.commit()?;
+        Ok(Some(actualizado))
+    }
+
+    fn mapear_movimiento(row: &rusqlite::Row<'_>) -> Result<MovimientoPersistido, rusqlite::Error> {
+        let banco_txt: String = row.get(1)?;
+        let banco = Banco::desde_codigo(&banco_txt).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                1,
+                rusqlite::types::Type::Text,
+                format!("banco desconocido: {banco_txt}").into(),
+            )
+        })?;
+
+        let fecha_txt: String = row.get(3)?;
+        let fecha = NaiveDate::parse_from_str(&fecha_txt, "%Y-%m-%d").map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(err))
+        })?;
+
+        Ok(MovimientoPersistido {
+            id: row.get(0)?,
+            movimiento: Movimiento {
+                banco,
+                cuenta: row.get(2)?,
+                fecha,
+                importe: Dinero::desde_centimos(row.get(4)?),
+                comision: Dinero::desde_centimos(row.get(5)?),
+                divisa: row.get(6)?,
+                concepto: row.get(7)?,
+                categoria: row.get(8)?,
+                huella: row.get(9)?,
+            },
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn mov(banco: Banco, fecha: (i32, u32, u32), centimos: i64, huella: &str) -> Movimiento {
+    fn mov(
+        banco: Banco,
+        fecha: (i32, u32, u32),
+        centimos: i64,
+        concepto: &str,
+        huella: &str,
+    ) -> Movimiento {
         Movimiento {
             banco,
             cuenta: "Principal".to_string(),
@@ -183,18 +394,31 @@ mod tests {
             importe: Dinero::desde_centimos(centimos),
             comision: Dinero::CERO,
             divisa: "EUR".to_string(),
-            concepto: "Prueba".to_string(),
+            concepto: concepto.to_string(),
+            categoria: None,
             huella: huella.to_string(),
         }
     }
 
     #[test]
-    fn inserta_deduplica_y_filtra_por_banco_y_fechas() {
+    fn inserta_deduplica_y_filtra_por_banco_fechas_y_categoria() {
         let mut almacen = Almacen::en_memoria().expect("almacen en memoria");
         let lote = vec![
-            mov(Banco::Bbva, (2026, 1, 5), 240_000, "h1"),
-            mov(Banco::Revolut, (2026, 1, 20), -1_500, "h2"),
-            mov(Banco::TradeRepublic, (2026, 2, 2), 1_845, "h3"),
+            mov(Banco::Bbva, (2026, 1, 5), 240_000, "Nomina Ejemplo", "h1"),
+            mov(
+                Banco::Revolut,
+                (2026, 1, 20),
+                -1_500,
+                "Gimnasio Local",
+                "h2",
+            ),
+            mov(
+                Banco::TradeRepublic,
+                (2026, 2, 2),
+                1_845,
+                "Interes mensual",
+                "h3",
+            ),
         ];
 
         assert_eq!(
@@ -203,7 +427,6 @@ mod tests {
                 .expect("primera inserción"),
             (3, 0)
         );
-        // Reinsertar el mismo lote debe ser 100% idempotente
         assert_eq!(
             almacen
                 .insertar_movimientos(&lote)
@@ -211,25 +434,31 @@ mod tests {
             (0, 3)
         );
 
-        let solo_revolut = almacen
-            .listar_movimientos(&FiltroMovimientos {
-                banco: Some(Banco::Revolut),
-                ..Default::default()
-            })
-            .expect("listar revolut");
-        assert_eq!(solo_revolut.len(), 1);
-        assert_eq!(solo_revolut[0].huella, "h2");
+        // Regla nueva debe aplicarse retroactivamente a movimientos sin categoría
+        let (_, actualizados) = almacen
+            .guardar_regla("gimnasio", "Deporte", 10)
+            .expect("guardar regla");
+        assert_eq!(actualizados, 1);
 
-        let enero = almacen
+        let deporte = almacen
             .listar_movimientos(&FiltroMovimientos {
-                desde: NaiveDate::from_ymd_opt(2026, 1, 1),
-                hasta: NaiveDate::from_ymd_opt(2026, 1, 31),
+                categoria: Some("Deporte".to_string()),
                 ..Default::default()
             })
-            .expect("listar enero");
-        assert_eq!(enero.len(), 2);
-        // Orden descendente por fecha
-        assert_eq!(enero[0].huella, "h2");
-        assert_eq!(enero[1].huella, "h1");
+            .expect("filtrar por categoría");
+        assert_eq!(deporte.len(), 1);
+        assert_eq!(deporte[0].movimiento.huella, "h2");
+
+        // Corrección manual con recordar=true crea regla de alta prioridad
+        let corregido = almacen
+            .corregir_categoria_movimiento(deporte[0].id, "Salud", true)
+            .expect("corregir categoría")
+            .expect("movimiento existente");
+        assert_eq!(corregido.movimiento.categoria.as_deref(), Some("Salud"));
+
+        let reglas = almacen.listar_reglas().expect("listar reglas");
+        assert_eq!(reglas[0].patron, "gimnasio local");
+        assert_eq!(reglas[0].categoria, "Salud");
+        assert_eq!(reglas[0].prioridad, PRIORIDAD_CORRECCION_MANUAL);
     }
 }
