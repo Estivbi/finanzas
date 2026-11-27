@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ETIQUETA_BANCO,
   ETIQUETA_TIPO,
@@ -15,12 +15,16 @@ interface Props {
   onCambio: () => Promise<void>;
 }
 
+type Orden = "fecha_desc" | "importe_abs_desc" | "importe_asc";
+
 const TIPOS: TipoMovimiento[] = [
   "operativo",
   "traspaso",
   "inversion",
   "extraordinario",
 ];
+
+const TAMANOS_PAGINA = [25, 50, 100];
 
 export function VistaMovimientos({ movimientos, onCambio }: Props) {
   const [lista, setLista] = useState<Movimiento[]>(movimientos);
@@ -29,11 +33,29 @@ export function VistaMovimientos({ movimientos, onCambio }: Props) {
   const [categoria, setCategoria] = useState("");
   const [desde, setDesde] = useState("");
   const [hasta, setHasta] = useState("");
+  const [orden, setOrden] = useState<Orden>("fecha_desc");
+  const [porPagina, setPorPagina] = useState(25);
+  const [pagina, setPagina] = useState(1);
   const [editandoId, setEditandoId] = useState<number | null>(null);
   const [nuevaCat, setNuevaCat] = useState("");
   const [recordar, setRecordar] = useState(true);
   const [mensaje, setMensaje] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const listaOrdenada = useMemo(() => {
+    const copia = [...lista];
+    if (orden === "importe_abs_desc") {
+      copia.sort((a, b) => Math.abs(b.importe) - Math.abs(a.importe));
+    } else if (orden === "importe_asc") {
+      copia.sort((a, b) => a.importe - b.importe);
+    }
+    return copia;
+  }, [lista, orden]);
+
+  const totalPaginas = Math.max(1, Math.ceil(listaOrdenada.length / porPagina));
+  const paginaActual = Math.min(pagina, totalPaginas);
+  const inicio = (paginaActual - 1) * porPagina;
+  const visibles = listaOrdenada.slice(inicio, inicio + porPagina);
 
   async function aplicarFiltros(e: React.FormEvent) {
     e.preventDefault();
@@ -47,6 +69,7 @@ export function VistaMovimientos({ movimientos, onCambio }: Props) {
         hasta: hasta || undefined,
       });
       setLista(filtrados);
+      setPagina(1);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error al filtrar");
     }
@@ -143,6 +166,36 @@ export function VistaMovimientos({ movimientos, onCambio }: Props) {
             onChange={(e) => setHasta(e.target.value)}
           />
         </label>
+        <label className="campo">
+          Orden
+          <select
+            value={orden}
+            onChange={(e) => {
+              setOrden(e.target.value as Orden);
+              setPagina(1);
+            }}
+          >
+            <option value="fecha_desc">Más recientes</option>
+            <option value="importe_abs_desc">Mayor importe</option>
+            <option value="importe_asc">Mayor gasto primero</option>
+          </select>
+        </label>
+        <label className="campo">
+          Por página
+          <select
+            value={porPagina}
+            onChange={(e) => {
+              setPorPagina(Number.parseInt(e.target.value, 10));
+              setPagina(1);
+            }}
+          >
+            {TAMANOS_PAGINA.map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+        </label>
         <button className="btn" type="submit">
           Filtrar
         </button>
@@ -151,102 +204,164 @@ export function VistaMovimientos({ movimientos, onCambio }: Props) {
       {mensaje && <div className="alerta ok">{mensaje}</div>}
       {error && <div className="alerta error">{error}</div>}
 
-      {lista.length === 0 ? (
+      {listaOrdenada.length === 0 ? (
         <p className="vacio">No hay movimientos que coincidan con el filtro.</p>
       ) : (
-        <div className="tabla-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Fecha</th>
-                <th>Banco</th>
-                <th>Concepto</th>
-                <th>Tipo</th>
-                <th>Categoría</th>
-                <th className="num">Importe</th>
-              </tr>
-            </thead>
-            <tbody>
-              {lista.map((m) => (
-                <tr key={m.id}>
-                  <td>{m.fecha}</td>
-                  <td>{ETIQUETA_BANCO[m.banco]}</td>
-                  <td>{m.concepto}</td>
-                  <td>
-                    <select
-                      aria-label={`Tipo de movimiento ${m.id}`}
-                      value={m.tipo}
-                      onChange={(e) =>
-                        void cambiarTipo(m.id, e.target.value as TipoMovimiento)
-                      }
-                    >
-                      {TIPOS.map((t) => (
-                        <option key={t} value={t}>
-                          {ETIQUETA_TIPO[t]}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
-                  <td>
-                    {editandoId === m.id ? (
-                      <div className="fila-form" style={{ marginBottom: 0 }}>
-                        <input
-                          type="text"
-                          aria-label="Nueva categoría"
-                          value={nuevaCat}
-                          onChange={(e) => setNuevaCat(e.target.value)}
-                        />
-                        <label style={{ fontSize: "0.8rem" }}>
-                          <input
-                            type="checkbox"
-                            checked={recordar}
-                            onChange={(e) => setRecordar(e.target.checked)}
-                          />{" "}
-                          Recordar
-                        </label>
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => guardarCorreccion(m.id)}
-                        >
-                          Guardar
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-sec"
-                          onClick={() => setEditandoId(null)}
-                        >
-                          Cancelar
-                        </button>
-                      </div>
-                    ) : (
-                      <span>
-                        {m.categoria ?? "Sin categoría"}{" "}
-                        <button
-                          type="button"
-                          className="btn-sec"
-                          onClick={() => {
-                            setEditandoId(m.id);
-                            setNuevaCat(m.categoria ?? "");
-                            setRecordar(true);
-                            setMensaje(null);
-                          }}
-                        >
-                          Editar
-                        </button>
-                      </span>
-                    )}
-                  </td>
-                  <td
-                    className={`num ${m.importe >= 0 ? "positivo" : "negativo"}`}
-                  >
-                    {formatearDinero(m.importe, m.divisa)}
-                  </td>
+        <>
+          <div
+            className="fila-form"
+            style={{ justifyContent: "space-between", marginBottom: "0.6rem" }}
+          >
+            <span className="subtitulo">
+              Mostrando {inicio + 1}–
+              {Math.min(inicio + porPagina, listaOrdenada.length)} de{" "}
+              {listaOrdenada.length} · Página {paginaActual} de {totalPaginas}
+            </span>
+            <div style={{ display: "flex", gap: "0.4rem" }}>
+              <button
+                type="button"
+                className="btn-sec"
+                disabled={paginaActual <= 1}
+                onClick={() => setPagina((p) => Math.max(1, p - 1))}
+              >
+                Anterior
+              </button>
+              <button
+                type="button"
+                className="btn-sec"
+                disabled={paginaActual >= totalPaginas}
+                onClick={() => setPagina((p) => Math.min(totalPaginas, p + 1))}
+              >
+                Siguiente
+              </button>
+            </div>
+          </div>
+
+          <div className="tabla-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Fecha</th>
+                  <th>Banco</th>
+                  <th>Concepto</th>
+                  <th>Tipo</th>
+                  <th>Categoría</th>
+                  <th className="num">Importe</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {visibles.map((m) => (
+                  <tr key={m.id}>
+                    <td>{m.fecha}</td>
+                    <td>{ETIQUETA_BANCO[m.banco]}</td>
+                    <td>{m.concepto}</td>
+                    <td>
+                      <select
+                        aria-label={`Tipo de movimiento ${m.id}`}
+                        value={m.tipo}
+                        onChange={(e) =>
+                          void cambiarTipo(
+                            m.id,
+                            e.target.value as TipoMovimiento
+                          )
+                        }
+                      >
+                        {TIPOS.map((t) => (
+                          <option key={t} value={t}>
+                            {ETIQUETA_TIPO[t]}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td>
+                      {editandoId === m.id ? (
+                        <div className="fila-form" style={{ marginBottom: 0 }}>
+                          <input
+                            type="text"
+                            aria-label="Nueva categoría"
+                            value={nuevaCat}
+                            onChange={(e) => setNuevaCat(e.target.value)}
+                          />
+                          <label style={{ fontSize: "0.8rem" }}>
+                            <input
+                              type="checkbox"
+                              checked={recordar}
+                              onChange={(e) => setRecordar(e.target.checked)}
+                            />{" "}
+                            Recordar
+                          </label>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => guardarCorreccion(m.id)}
+                          >
+                            Guardar
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-sec"
+                            onClick={() => setEditandoId(null)}
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      ) : (
+                        <span>
+                          {m.categoria ?? "Sin categoría"}{" "}
+                          <button
+                            type="button"
+                            className="btn-sec"
+                            onClick={() => {
+                              setEditandoId(m.id);
+                              setNuevaCat(m.categoria ?? "");
+                              setRecordar(true);
+                              setMensaje(null);
+                            }}
+                          >
+                            Editar
+                          </button>
+                        </span>
+                      )}
+                    </td>
+                    <td
+                      className={`num ${m.importe >= 0 ? "positivo" : "negativo"}`}
+                    >
+                      {formatearDinero(m.importe, m.divisa)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {totalPaginas > 1 && (
+            <div
+              className="fila-form"
+              style={{
+                justifyContent: "flex-end",
+                marginTop: "0.75rem",
+                marginBottom: 0,
+              }}
+            >
+              <button
+                type="button"
+                className="btn-sec"
+                disabled={paginaActual <= 1}
+                onClick={() => setPagina((p) => Math.max(1, p - 1))}
+              >
+                Anterior
+              </button>
+              <button
+                type="button"
+                className="btn-sec"
+                disabled={paginaActual >= totalPaginas}
+                onClick={() => setPagina((p) => Math.min(totalPaginas, p + 1))}
+              >
+                Siguiente
+              </button>
+            </div>
+          )}
+        </>
       )}
     </section>
   );
