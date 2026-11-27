@@ -216,9 +216,12 @@ fn es_gasto_por_texto(descripcion: &str) -> bool {
         "interés",
         "interes",
         "dividendo",
+        "rentabilidad",
         "reembolso",
         "ingreso",
         "abono",
+        "sell trade",
+        "incoming transfer",
         "interest",
         "dividend",
         "refund",
@@ -231,6 +234,10 @@ fn es_gasto_por_texto(descripcion: &str) -> bool {
     }
 
     [
+        "buy trade",
+        "outgoing transfer",
+        "transacción con tarjeta",
+        "transaccion con tarjeta",
         "pago",
         "compra",
         "tarjeta",
@@ -246,35 +253,127 @@ fn es_gasto_por_texto(descripcion: &str) -> bool {
     .any(|kw| baja.contains(kw))
 }
 
+fn es_linea_corte_pagina(linea: &str) -> bool {
+    let mayus = linea.to_uppercase();
+    mayus.starts_with("TRADE REPUBLIC BANK")
+        || mayus.starts_with("RESUMEN DEL BALANCE")
+        || mayus.starts_with("NOTAS SOBRE EL EXTRACTO")
+        || mayus.starts_with("CONFIRMACIÓN DE LA VALIDEZ")
+        || mayus.starts_with("CONFIRMACION DE LA VALIDEZ")
+        || mayus.starts_with("CREADO EN ")
+        || mayus.starts_with("FECHA TIPO")
+}
+
+/// Intenta leer una fecha partida en dos líneas (`DD mmm` + `YYYY`) o en una sola línea.
+fn detectar_inicio_fecha(lineas: &[&str], idx: usize) -> Option<(NaiveDate, usize, usize)> {
+    let tokens: Vec<&str> = lineas[idx].split_whitespace().collect();
+    if let Some((fecha, consumidos_tokens)) = extraer_fecha_inicio(&tokens) {
+        return Some((fecha, 1, consumidos_tokens));
+    }
+
+    // Formato real de Trade Republic ES: línea `01 oct` seguida de línea `2026`.
+    if tokens.len() == 2
+        && idx + 1 < lineas.len()
+        && let (Ok(dia), Some(mes)) = (tokens[0].parse::<u32>(), mes_desde_abreviatura(tokens[1]))
+    {
+        let sig_tokens: Vec<&str> = lineas[idx + 1].split_whitespace().collect();
+        if sig_tokens.len() == 1
+            && let Ok(anio) = sig_tokens[0].parse::<i32>()
+            && (2000..=2100).contains(&anio)
+            && let Some(fecha) = NaiveDate::from_ymd_opt(anio, mes, dia)
+        {
+            return Some((fecha, 2, 0));
+        }
+    }
+
+    None
+}
+
 /// Parsea el texto plano extraído de un extracto PDF de Trade Republic.
 ///
-/// En los extractos de Trade Republic cada movimiento suele incluir fecha al
-/// inicio, tipo/concepto e importe en `€` (a veces seguido del saldo acumulado
-/// al final de la línea, por lo que se toma el primer importe como movimiento).
+/// Soporta tanto movimientos en una sola línea como el formato real multilínea
+/// (`DD mmm` / `YYYY` / tipo + descripción / importe + balance). Cuando existe
+/// columna de balance acumulado, la diferencia entre balances consecutivos
+/// determina el signo exacto (`+` entrada / `-` salida).
 fn parsear_texto_pdf(texto: &str) -> ResultadoImportacion {
     let mut resultado = ResultadoImportacion::default();
+    let lineas: Vec<&str> = texto
+        .split(['\n', '\r'])
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
 
-    for linea in texto.lines() {
-        let tokens: Vec<&str> = linea.split_whitespace().collect();
-        let Some((fecha, inicio_desc)) = extraer_fecha_inicio(&tokens) else {
+    // Si el resumen inicial trae `Cuenta corriente <balance_inicial> € ...`,
+    // lo usamos como balance previo del primer movimiento.
+    let mut balance_previo: Option<i64> = None;
+    for linea in &lineas {
+        if linea.to_lowercase().starts_with("cuenta corriente") {
+            let tokens: Vec<&str> = linea.split_whitespace().collect();
+            if let Some(&(_, saldo_ini, _)) = extraer_importes_eur(&tokens).first() {
+                balance_previo = Some(saldo_ini.centimos());
+                break;
+            }
+        }
+    }
+
+    let mut i = 0;
+    while i < lineas.len() {
+        let Some((fecha, lineas_fecha, tokens_fecha)) = detectar_inicio_fecha(&lineas, i) else {
+            i += 1;
             continue;
         };
 
-        let importes = extraer_importes_eur(&tokens[inicio_desc..]);
-        let Some(&(pos_rel, mut importe, tiene_signo)) = importes.first() else {
+        let mut partes: Vec<String> = Vec::new();
+        if lineas_fecha == 1 {
+            let resto: Vec<&str> = lineas[i].split_whitespace().skip(tokens_fecha).collect();
+            if !resto.is_empty() {
+                partes.push(resto.join(" "));
+            }
+        }
+
+        let mut j = i + lineas_fecha;
+        while j < lineas.len() {
+            if detectar_inicio_fecha(&lineas, j).is_some() || es_linea_corte_pagina(lineas[j]) {
+                break;
+            }
+            partes.push(lineas[j].to_string());
+            j += 1;
+        }
+        i = j;
+
+        let bloque = partes.join(" ");
+        let tokens: Vec<&str> = bloque.split_whitespace().collect();
+        let importes = extraer_importes_eur(&tokens);
+        let Some(&(pos_importe, mut importe, tiene_signo)) = importes.first() else {
             continue;
         };
 
-        let desc_tokens = &tokens[inicio_desc..inicio_desc + pos_rel];
-        let concepto = desc_tokens.join(" ");
+        let balance_actual = if importes.len() >= 2 {
+            Some(importes[importes.len() - 1].1.centimos())
+        } else {
+            None
+        };
+
+        let concepto = tokens[..pos_importe].join(" ");
         if concepto.is_empty() {
+            if let Some(bal) = balance_actual {
+                balance_previo = Some(bal);
+            }
             continue;
         }
 
-        // En extractos con columnas ENTRADA / SALIDA sin signo explícito,
-        // inferimos signo negativo para operaciones claramente salientes.
-        if !tiene_signo && importe.centimos() > 0 && es_gasto_por_texto(&concepto) {
-            importe = Dinero::desde_centimos(-importe.centimos());
+        if !tiene_signo && importe.centimos() > 0 {
+            let es_negativo = match (balance_previo, balance_actual) {
+                (Some(prev), Some(act)) if act != prev => act < prev,
+                _ => es_gasto_por_texto(&concepto),
+            };
+            if es_negativo {
+                importe = Dinero::desde_centimos(-importe.centimos());
+            }
+        }
+
+        if let Some(bal) = balance_actual {
+            balance_previo = Some(bal);
         }
 
         resultado.movimientos.push(Movimiento {
@@ -395,6 +494,52 @@ Página 1 de 1
         assert_eq!(res.movimientos[1].importe, Dinero::desde_centimos(-3_210));
         assert_eq!(res.movimientos[2].importe, Dinero::desde_centimos(30_000));
         assert_eq!(res.movimientos[3].importe, Dinero::desde_centimos(-300));
+    }
+
+    #[test]
+    fn parsea_texto_pdf_multilinea_con_balance_acumulado() {
+        // Fixture 100% sintético con el layout multilínea real de Trade Republic ES.
+        let texto_pdf = "\
+RESUMEN DE ESTADO DE CUENTA
+Cuenta corriente 1.000,00 € 500,00 € 150,00 € 1.350,00 €
+TRANSACCIONES DE CUENTA
+FECHA TIPO DESCRIPCIÓN
+01 oct
+2026
+Interés Interest payment 10,00 € 1.010,00 €
+13 oct
+2026
+Operar Buy trade XX0000000001 EMPRESA EJEMPLO, quantity: 1 50,00 € 960,00 €
+20 oct
+2026
+Transferencia
+Outgoing transfer for Cuenta Destino
+100,00 € 860,00 €
+26 oct
+2026
+Operar Sell trade XX0000000001 EMPRESA EJEMPLO, quantity: 1 60,00 € 920,00 €
+28 oct
+2026
+Transferencia
+Incoming transfer from Cuenta Origen
+430,00 € 1.350,00 €
+29 oct
+2026
+Transacción con
+tarjeta
+COMERCIO SINTETICO 25,50 € 1.324,50 €
+TRADE REPUBLIC BANK GMBH
+Página 1 de 1
+";
+        let res = parsear_texto_pdf(texto_pdf);
+        assert!(res.errores.is_empty(), "errores: {:?}", res.errores);
+        assert_eq!(res.movimientos.len(), 6);
+        assert_eq!(res.movimientos[0].importe, Dinero::desde_centimos(1_000));
+        assert_eq!(res.movimientos[1].importe, Dinero::desde_centimos(-5_000));
+        assert_eq!(res.movimientos[2].importe, Dinero::desde_centimos(-10_000));
+        assert_eq!(res.movimientos[3].importe, Dinero::desde_centimos(6_000));
+        assert_eq!(res.movimientos[4].importe, Dinero::desde_centimos(43_000));
+        assert_eq!(res.movimientos[5].importe, Dinero::desde_centimos(-2_550));
     }
 
     #[test]
