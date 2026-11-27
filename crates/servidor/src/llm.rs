@@ -152,6 +152,35 @@ fn extraer_texto_respuesta(cuerpo: &str) -> Result<String, String> {
         .ok_or_else(|| "el proveedor IA devolvió una respuesta vacía".to_string())
 }
 
+fn construir_endpoint_chat(url_base: &str) -> String {
+    let limpia = url_base.trim().trim_end_matches('/');
+    if limpia.ends_with("/chat/completions") {
+        limpia.to_string()
+    } else {
+        format!("{limpia}/chat/completions")
+    }
+}
+
+fn extraer_mensaje_error(cuerpo: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(cuerpo).ok()?;
+    let msg = val
+        .get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(|m| m.as_str())
+        .or_else(|| {
+            val.as_array()
+                .and_then(|arr| arr.first())
+                .and_then(|v| v.get("error"))
+                .and_then(|e| e.get("message"))
+                .and_then(|m| m.as_str())
+        })?;
+    let limpio = msg.trim();
+    if limpio.is_empty() {
+        return None;
+    }
+    Some(limpio.chars().take(200).collect())
+}
+
 /// Envía una pregunta conversacional al proveedor OpenAI-compatible adjuntando
 /// únicamente el contexto financiero agregado calculado por `nucleo`.
 pub async fn conversar(
@@ -190,7 +219,7 @@ pub async fn conversar(
         content: mensaje_usuario,
     });
 
-    let endpoint = format!("{}/chat/completions", config.url_base);
+    let endpoint = construir_endpoint_chat(&config.url_base);
     let mut peticion = cliente.post(&endpoint).json(&PeticionChat {
         model: &config.modelo,
         messages: mensajes,
@@ -212,9 +241,13 @@ pub async fn conversar(
         .map_err(|_| "error al leer la respuesta del proveedor IA".to_string())?;
 
     if !status.is_success() {
+        let detalle = extraer_mensaje_error(&cuerpo)
+            .map(|m| format!(": {m}"))
+            .unwrap_or_default();
         return Err(format!(
-            "el proveedor IA respondió con error HTTP {}",
-            status.as_u16()
+            "el proveedor IA respondió con error HTTP {}{}",
+            status.as_u16(),
+            detalle
         ));
     }
 
@@ -255,5 +288,21 @@ mod tests {
             Ok("Puedes ahorrar 200 EUR/mes.")
         );
         assert!(extraer_texto_respuesta(r#"{"choices":[]}"#).is_err());
+    }
+
+    #[test]
+    fn no_duplica_chat_completions_y_extrae_error_de_proveedor() {
+        assert_eq!(
+            construir_endpoint_chat("https://ejemplo.test/v1beta/openai/"),
+            "https://ejemplo.test/v1beta/openai/chat/completions"
+        );
+        assert_eq!(
+            construir_endpoint_chat("https://ejemplo.test/v1beta/openai/chat/completions"),
+            "https://ejemplo.test/v1beta/openai/chat/completions"
+        );
+        assert_eq!(
+            extraer_mensaje_error(r#"{"error":{"message":"Model not found"}}"#).as_deref(),
+            Some("Model not found")
+        );
     }
 }
