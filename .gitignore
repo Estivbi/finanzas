@@ -19,4 +19,5 @@ datos-reales/
 # Entorno
 .env
 .env.*
+!.env.example
 .DS_Store

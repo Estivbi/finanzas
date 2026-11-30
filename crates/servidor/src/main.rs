@@ -10,6 +10,7 @@ mod api;
 mod estaticos;
 mod llm;
 
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::net::SocketAddr;
@@ -23,8 +24,50 @@ use crate::almacen::Almacen;
 
 const PUERTO_POR_DEFECTO: u16 = 3000;
 
-fn resolver_ruta_bd() -> Result<PathBuf, String> {
-    let directorio = if let Ok(dir) = env::var("FINANZAS_DATA_DIR") {
+/// Parsea un archivo `.env` local (formato `CLAVE=VALOR` o `export CLAVE=VALOR`)
+/// sin dependencias externas ni `unsafe`.
+fn cargar_dotenv_local() -> HashMap<String, String> {
+    let Ok(contenido) = fs::read_to_string(".env") else {
+        return HashMap::new();
+    };
+    parsear_dotenv(&contenido)
+}
+
+fn parsear_dotenv(contenido: &str) -> HashMap<String, String> {
+    let mut mapa = HashMap::new();
+    for linea in contenido.lines() {
+        let l = linea.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let l = l.strip_prefix("export ").map(str::trim).unwrap_or(l);
+        let Some((clave, valor)) = l.split_once('=') else {
+            continue;
+        };
+        let clave = clave.trim();
+        let valor = valor.trim();
+        let valor = valor
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .or_else(|| valor.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+            .unwrap_or(valor);
+        if !clave.is_empty() && !valor.is_empty() {
+            mapa.insert(clave.to_string(), valor.to_string());
+        }
+    }
+    mapa
+}
+
+fn leer_var(clave: &str, env_archivo: &HashMap<String, String>) -> Option<String> {
+    env::var(clave)
+        .ok()
+        .or_else(|| env_archivo.get(clave).cloned())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn resolver_ruta_bd(env_archivo: &HashMap<String, String>) -> Result<PathBuf, String> {
+    let directorio = if let Some(dir) = leer_var("FINANZAS_DATA_DIR", env_archivo) {
         PathBuf::from(dir)
     } else {
         let home = env::var("HOME")
@@ -41,18 +84,20 @@ fn resolver_ruta_bd() -> Result<PathBuf, String> {
     Ok(directorio.join("finanzas.db"))
 }
 
-fn resolver_puerto() -> Result<u16, String> {
-    match env::var("FINANZAS_PORT") {
-        Ok(val) => val
+fn resolver_puerto(env_archivo: &HashMap<String, String>) -> Result<u16, String> {
+    match leer_var("FINANZAS_PORT", env_archivo) {
+        Some(val) => val
             .parse::<u16>()
             .map_err(|_| "FINANZAS_PORT debe ser un número de puerto válido".to_string()),
-        Err(_) => Ok(PUERTO_POR_DEFECTO),
+        None => Ok(PUERTO_POR_DEFECTO),
     }
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let ruta_bd = match resolver_ruta_bd() {
+    let env_archivo = cargar_dotenv_local();
+
+    let ruta_bd = match resolver_ruta_bd(&env_archivo) {
         Ok(r) => r,
         Err(msg) => {
             eprintln!("Error de configuración: {msg}");
@@ -60,7 +105,7 @@ async fn main() -> ExitCode {
         }
     };
 
-    let puerto = match resolver_puerto() {
+    let puerto = match resolver_puerto(&env_archivo) {
         Ok(p) => p,
         Err(msg) => {
             eprintln!("Error de configuración: {msg}");
@@ -95,7 +140,7 @@ async fn main() -> ExitCode {
         }
     };
 
-    let llm_config = llm::ConfigLlm::desde_entorno();
+    let llm_config = llm::ConfigLlm::desde_entorno_con(&env_archivo);
     let url = format!("http://{direccion}");
     eprintln!("finanzas v{} escuchando en {url}", nucleo::VERSION);
     eprintln!("Base de datos: {}", ruta_bd.display());
@@ -109,7 +154,7 @@ async fn main() -> ExitCode {
         eprintln!("Asistente IA: desactivado (modo offline)");
     }
 
-    if env::var("FINANZAS_NO_BROWSER").as_deref() != Ok("1") {
+    if leer_var("FINANZAS_NO_BROWSER", &env_archivo).as_deref() != Some("1") {
         abrir_navegador(&url);
     }
 
