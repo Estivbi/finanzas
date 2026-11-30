@@ -4,6 +4,7 @@
 //! con APIs en la nube OpenAI-compatible (Google Gemini API, OpenAI, Groq).
 //! Si `FINANZAS_LLM_URL` no está definida, queda desactivado (cero llamadas externas).
 
+use std::collections::HashMap;
 use std::env;
 use std::time::Duration;
 
@@ -72,32 +73,33 @@ struct ContenidoOpenAi {
 }
 
 impl ConfigLlm {
-    /// Lee la configuración desde el entorno. Devuelve `None` si `FINANZAS_LLM_URL`
-    /// no está definida o está vacía (modo offline por defecto).
-    pub fn desde_entorno() -> Option<Self> {
-        let url_base = env::var("FINANZAS_LLM_URL").ok()?;
-        let url_limpia = url_base.trim().trim_end_matches('/').to_string();
+    /// Lee la configuración priorizando variables de entorno del proceso y, si no
+    /// existen, los valores cargados desde `.env`. Devuelve `None` si
+    /// `FINANZAS_LLM_URL` no está definida o está vacía (modo offline por defecto).
+    pub fn desde_entorno_con(env_archivo: &HashMap<String, String>) -> Option<Self> {
+        let leer = |clave: &str| -> Option<String> {
+            env::var(clave)
+                .ok()
+                .or_else(|| env_archivo.get(clave).cloned())
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+
+        let url_limpia = leer("FINANZAS_LLM_URL")?.trim_end_matches('/').to_string();
         if url_limpia.is_empty() {
             return None;
         }
 
         let local = es_url_local(&url_limpia);
-        let modelo = env::var("FINANZAS_LLM_MODEL")
-            .ok()
-            .map(|m| m.trim().to_string())
-            .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| {
-                if local {
-                    "llama3.2:3b".to_string()
-                } else {
-                    "gemini-3.8-flash".to_string()
-                }
-            });
+        let modelo = leer("FINANZAS_LLM_MODEL").unwrap_or_else(|| {
+            if local {
+                "llama3.2:3b".to_string()
+            } else {
+                "gemini-3.8-flash".to_string()
+            }
+        });
 
-        let api_key = env::var("FINANZAS_LLM_API_KEY")
-            .ok()
-            .map(|k| k.trim().to_string())
-            .filter(|k| !k.is_empty());
+        let api_key = leer("FINANZAS_LLM_API_KEY");
 
         Some(Self {
             url_base: url_limpia,
