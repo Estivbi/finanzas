@@ -330,11 +330,16 @@ export function obtenerEstadoAsistente(): Promise<EstadoAsistente> {
   return pedirJson<EstadoAsistente>("/asistente/estado");
 }
 
+export interface RespuestaAsistente {
+  respuesta: string;
+  herramientas?: string[];
+}
+
 export function enviarMensajeAsistente(
   mensaje: string,
   historial: MensajeChat[]
-): Promise<{ respuesta: string }> {
-  return pedirJson<{ respuesta: string }>("/asistente/chat", {
+): Promise<RespuestaAsistente> {
+  return pedirJson<RespuestaAsistente>("/asistente/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ mensaje, historial }),
