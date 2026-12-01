@@ -180,6 +180,8 @@ struct CuerpoChat {
 #[derive(Debug, Serialize)]
 struct RespuestaChat {
     respuesta: String,
+    /// Cálculos deterministas de `nucleo` usados como base de la respuesta.
+    herramientas: Vec<String>,
 }
 
 /// Construye el router HTTP con los endpoints locales (sin CORS).
@@ -592,7 +594,7 @@ async fn chat_asistente(
     };
 
     let hoy = fecha_hoy_utc();
-    let contexto = {
+    let (contexto, herramientas) = {
         let almacen = estado
             .almacen
             .lock()
@@ -618,13 +620,31 @@ async fn chat_asistente(
             .collect();
         let sugerencias = generar_sugerencias(&movimientos, &metas, hoy);
 
-        construir_contexto_financiero(
+        let herramientas = vec![
+            format!(
+                "calcular_resumen ({} operativos de {} movimientos)",
+                resumen.movimientos_operativos, resumen.total_movimientos
+            ),
+            format!("calcular_capacidad_mensual ({} divisas)", capacidad.len()),
+            format!(
+                "analizar_recurrentes ({} detectados)",
+                recurrentes.recurrentes.len()
+            ),
+            format!(
+                "proyectar_metas ({} metas) · generar_sugerencias ({})",
+                metas_proy.len(),
+                sugerencias.len()
+            ),
+        ];
+
+        let contexto = construir_contexto_financiero(
             &resumen,
             &capacidad,
             &recurrentes,
             &metas_proy,
             &sugerencias,
-        )
+        );
+        (contexto, herramientas)
     };
 
     let respuesta = conversar(&config_llm, &contexto, &cuerpo.historial, mensaje)
@@ -632,7 +652,10 @@ async fn chat_asistente(
         .map_err(|err| (StatusCode::BAD_GATEWAY, Json(ErrorApi { error: err })))?;
 
     eprintln!("POST /asistente/chat ok");
-    Ok(Json(RespuestaChat { respuesta }))
+    Ok(Json(RespuestaChat {
+        respuesta,
+        herramientas,
+    }))
 }
 
 #[cfg(test)]

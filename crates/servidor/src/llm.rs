@@ -107,7 +107,7 @@ impl ConfigLlm {
             if local {
                 "llama3.2:3b".to_string()
             } else {
-                "gemini-3.8-flash".to_string()
+                "gemini-flash-lite-latest".to_string()
             }
         });
 
