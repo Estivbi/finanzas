@@ -30,27 +30,40 @@ fn cargar_dotenv_local() -> HashMap<String, String> {
     let Ok(contenido) = fs::read_to_string(".env") else {
         return HashMap::new();
     };
+    eprintln!("Configuración local cargada desde .env");
     parsear_dotenv(&contenido)
 }
 
 fn parsear_dotenv(contenido: &str) -> HashMap<String, String> {
     let mut mapa = HashMap::new();
     for linea in contenido.lines() {
-        let l = linea.trim();
+        let l = linea.trim_start_matches('\u{feff}').trim();
         if l.is_empty() || l.starts_with('#') {
             continue;
         }
         let l = l.strip_prefix("export ").map(str::trim).unwrap_or(l);
-        let Some((clave, valor)) = l.split_once('=') else {
+        let Some((clave, valor_bruto)) = l.split_once('=') else {
             continue;
         };
         let clave = clave.trim();
-        let valor = valor.trim();
-        let valor = valor
+        let valor_trim = valor_bruto.trim();
+        let valor = if let Some(v) = valor_trim
             .strip_prefix('"')
-            .and_then(|v| v.strip_suffix('"'))
-            .or_else(|| valor.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
-            .unwrap_or(valor);
+            .and_then(|s| s.strip_suffix('"'))
+        {
+            v
+        } else if let Some(v) = valor_trim
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+        {
+            v
+        } else {
+            // Eliminar comentarios inline (`CLAVE=valor # comentario`) si no está entrecomillado.
+            valor_trim
+                .split_once(" #")
+                .map(|(v, _)| v.trim())
+                .unwrap_or(valor_trim)
+        };
         if !clave.is_empty() && !valor.is_empty() {
             mapa.insert(clave.to_string(), valor.to_string());
         }
@@ -200,4 +213,29 @@ fn ejecutar_backup(almacen: &Almacen, carpeta_destino: PathBuf) -> ExitCode {
 
     println!("Copia de seguridad creada en: {}", destino.display());
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parsear_dotenv_soporta_bom_export_comillas_y_comentarios_inline() {
+        let contenido = "\u{feff}FINANZAS_PORT=3001 # puerto local\n\
+export FINANZAS_LLM_MODEL=\"gemini-3.8-flash\"\n\
+# comentario\n\
+VACIA=\n\
+COMILLA_SIMPLE='valor # literal'\n";
+        let mapa = parsear_dotenv(contenido);
+        assert_eq!(mapa.get("FINANZAS_PORT").map(String::as_str), Some("3001"));
+        assert_eq!(
+            mapa.get("FINANZAS_LLM_MODEL").map(String::as_str),
+            Some("gemini-3.8-flash")
+        );
+        assert_eq!(
+            mapa.get("COMILLA_SIMPLE").map(String::as_str),
+            Some("valor # literal")
+        );
+        assert!(!mapa.contains_key("VACIA"));
+    }
 }

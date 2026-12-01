@@ -90,7 +90,19 @@ impl ConfigLlm {
             return None;
         }
 
-        let local = es_url_local(&url_limpia);
+        let Ok(url_parseada) = reqwest::Url::parse(&url_limpia) else {
+            eprintln!("Aviso: FINANZAS_LLM_URL no es una URL válida; asistente IA desactivado.");
+            return None;
+        };
+
+        let local = es_url_local_parseada(&url_parseada);
+        if !local && url_parseada.scheme() != "https" {
+            eprintln!(
+                "Aviso: FINANZAS_LLM_URL remota debe usar HTTPS para proteger tu clave y datos; asistente IA desactivado."
+            );
+            return None;
+        }
+
         let modelo = leer("FINANZAS_LLM_MODEL").unwrap_or_else(|| {
             if local {
                 "llama3.2:3b".to_string()
@@ -125,11 +137,23 @@ pub fn estado_desactivado() -> EstadoLlm {
     }
 }
 
+fn es_url_local_parseada(url: &reqwest::Url) -> bool {
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return false;
+    }
+    matches!(
+        url.host_str().map(str::to_ascii_lowercase).as_deref(),
+        Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
+    )
+}
+
 fn es_url_local(url: &str) -> bool {
-    let baja = url.to_ascii_lowercase();
-    baja.starts_with("http://127.0.0.1")
-        || baja.starts_with("http://localhost")
-        || baja.starts_with("http://[::1]")
+    reqwest::Url::parse(url)
+        .map(|u| es_url_local_parseada(&u))
+        .unwrap_or(false)
 }
 
 fn recortar_historial(historial: &[MensajeChat]) -> &[MensajeChat] {
@@ -191,8 +215,17 @@ pub async fn conversar(
     historial: &[MensajeChat],
     mensaje_usuario: &str,
 ) -> Result<String, String> {
-    let cliente = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(TIMEOUT_SEGUNDOS))
+        // Prohibir redirecciones para evitar reenvío de Bearer/contexto a otro host.
+        .redirect(reqwest::redirect::Policy::none());
+
+    if es_url_local(&config.url_base) {
+        // Evitar que HTTP_PROXY/ALL_PROXY desvíe peticiones supuestamente locales.
+        builder = builder.no_proxy();
+    }
+
+    let cliente = builder
         .build()
         .map_err(|_| "no se pudo inicializar el cliente HTTP para el asistente".to_string())?;
 
@@ -249,8 +282,14 @@ pub async fn conversar(
         .map_err(|_| "error al leer la respuesta del proveedor IA".to_string())?;
 
     if !status.is_success() {
+        eprintln!("POST /asistente/chat http_status={}", status.as_u16());
         let detalle = extraer_mensaje_error(&cuerpo)
-            .map(|m| format!(": {m}"))
+            .map(|mut m| {
+                if let Some(clave) = &config.api_key {
+                    m = m.replace(clave, "[REDACTED]");
+                }
+                format!(": {m}")
+            })
             .unwrap_or_default();
         return Err(format!(
             "el proveedor IA respondió con error HTTP {}{}",
@@ -267,12 +306,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detecta_url_local_frente_a_nube() {
+    fn detecta_url_local_frente_a_nube_y_rechaza_spoofing() {
         assert!(es_url_local("http://127.0.0.1:11434/v1"));
         assert!(es_url_local("http://localhost:1234/v1"));
+        assert!(es_url_local("http://[::1]:11434/v1"));
         assert!(!es_url_local(
             "https://generativelanguage.googleapis.com/v1beta/openai"
         ));
+        // Casos de spoofing reportados en auditoría
+        assert!(!es_url_local("http://localhost.evil.com/v1"));
+        assert!(!es_url_local("http://127.0.0.1.nip.io/v1"));
+        assert!(!es_url_local("http://127.0.0.1@evil.com/v1"));
     }
 
     #[test]
