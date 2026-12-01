@@ -78,13 +78,15 @@ pub fn construir_contexto_financiero(
 
     if !recurrentes.recurrentes.is_empty() {
         let _ = writeln!(out, "\nRECURRENTES MENSUALES DETECTADOS:");
-        for r in &recurrentes.recurrentes {
+        for (idx, r) in recurrentes.recurrentes.iter().enumerate() {
             let tipo = if r.es_ingreso { "ingreso" } else { "gasto" };
+            // Anonimizado: `concepto_normalizado` puede contener nombres o IBANs en
+            // transferencias periódicas, por lo que nunca se envía al LLM.
             let _ = writeln!(
                 out,
-                "- [{}] {} ({}): {}/mes ({}/año, {} ocurrencias)",
+                "- [{}] Recurrente #{} ({}): {}/mes ({}/año, {} ocurrencias)",
                 tipo,
-                r.concepto_normalizado,
+                idx + 1,
                 r.divisa,
                 r.importe_medio,
                 r.coste_anual_estimado,
@@ -165,6 +167,31 @@ mod tests {
                 tipo: TipoMovimiento::Operativo,
                 huella: "2".to_string(),
             },
+            // Recurrente mensual con nombre e IBAN en el concepto: tampoco debe filtrarse
+            Movimiento {
+                banco: Banco::Bbva,
+                cuenta: "Principal".to_string(),
+                fecha: NaiveDate::from_ymd_opt(2026, 1, 10).expect("fecha"),
+                importe: Dinero::desde_centimos(-75_000),
+                comision: Dinero::CERO,
+                divisa: "EUR".to_string(),
+                concepto: "Transferencia Alquiler Juan Perez ES9900001111222233334444".to_string(),
+                categoria: Some("Vivienda".to_string()),
+                tipo: TipoMovimiento::Operativo,
+                huella: "3".to_string(),
+            },
+            Movimiento {
+                banco: Banco::Bbva,
+                cuenta: "Principal".to_string(),
+                fecha: NaiveDate::from_ymd_opt(2026, 2, 10).expect("fecha"),
+                importe: Dinero::desde_centimos(-75_000),
+                comision: Dinero::CERO,
+                divisa: "EUR".to_string(),
+                concepto: "Transferencia Alquiler Juan Perez ES9900001111222233334444".to_string(),
+                categoria: Some("Vivienda".to_string()),
+                tipo: TipoMovimiento::Operativo,
+                huella: "4".to_string(),
+            },
         ];
         let metas = vec![Meta {
             nombre: "Ordenador".to_string(),
@@ -197,8 +224,11 @@ mod tests {
         assert!(ctx.contains("CAPACIDAD MENSUAL"));
         assert!(ctx.contains("Ocio (EUR): -450.00"));
         assert!(ctx.contains("Ordenador"));
-        // Invariante de privacidad: los conceptos crudos de movimientos no recurrentes no aparecen
+        assert!(ctx.contains("Recurrente #1"));
+        // Invariante de privacidad: ni movimientos puntuales ni recurrentes filtran nombres o IBANs
         assert!(!ctx.contains("ES0000000000000000000000"));
         assert!(!ctx.contains("Nombre Personal"));
+        assert!(!ctx.contains("Juan Perez"));
+        assert!(!ctx.contains("ES9900001111222233334444"));
     }
 }

@@ -21,7 +21,16 @@ export function VistaAsistente({ estado }: Props) {
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  if (!estado || !estado.activo) {
+  if (estado === null) {
+    return (
+      <section className="card">
+        <h2>Asistente de control de gastos</h2>
+        <p className="vacio">Comprobando estado del asistente...</p>
+      </section>
+    );
+  }
+
+  if (!estado.activo) {
     return (
       <section className="card">
         <h2>Asistente de control de gastos (opcional)</h2>
@@ -79,6 +88,9 @@ cargo run -p servidor`}
         { rol: "assistant", contenido: res.respuesta },
       ]);
     } catch (err) {
+      // No dejar un turno `user` colgado sin respuesta y restaurar la entrada para reintentar
+      setMensajes(historialPrevio);
+      setEntrada(limpio);
       setError(
         err instanceof Error ? err.message : "Error al consultar al asistente"
       );
@@ -114,6 +126,7 @@ cargo run -p servidor`}
           <button
             type="button"
             className="btn-sec"
+            disabled={cargando}
             onClick={() => {
               setMensajes([]);
               setError(null);
