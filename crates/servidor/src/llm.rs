@@ -232,8 +232,14 @@ pub async fn conversar(
         peticion = peticion.bearer_auth(clave);
     }
 
-    let respuesta = peticion.send().await.map_err(|_| {
-        "no se pudo conectar con el proveedor IA (revisa URL o conexión)".to_string()
+    let respuesta = peticion.send().await.map_err(|err| {
+        let sin_url = err.without_url();
+        eprintln!("POST /asistente/chat error_red={sin_url}");
+        if sin_url.is_timeout() {
+            "tiempo de espera agotado al conectar con el proveedor IA (30 s)".to_string()
+        } else {
+            format!("no se pudo conectar con el proveedor IA: {sin_url}")
+        }
     })?;
 
     let status = respuesta.status();
