@@ -8,7 +8,7 @@ Proyecto: `finanzas` (Stibios).
 
 ## 1. Reglas
 
-Las reglas de privacidad, forma de trabajar y explicación de decisiones viven en `AGENTS.md` y en `.agents/rules/`, que Antigravity carga solo. Este documento es la especificación: qué se construye, cómo y en qué orden.
+Las convenciones de privacidad y arquitectura del proyecto viven en `AGENTS.md` y `docs/decisiones.md`. Este documento es la especificación: qué se construye, cómo y en qué orden.
 
 ---
 
