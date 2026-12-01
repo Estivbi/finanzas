@@ -4,6 +4,19 @@ Herramienta **100% local y privada** de finanzas personales escrita en **Rust** 
 
 Tus extractos bancarios **nunca salen de tu equipo**: sin nube, sin cuentas externas, sin telemetría y escuchando únicamente en `127.0.0.1`.
 
+![finanzas · Stibios — Tus finanzas reales, sin salir de tu PC](docs/capturas/00_hero_linkedin_readme.png)
+
+<details>
+<summary>Ver más capturas (Resumen, Multibanco, Metas y Sugerencias)</summary>
+
+| Resumen y margen libre | Multibanco y desglose |
+| :---: | :---: |
+| ![Resumen](docs/capturas/01_resumen_margen.png) | ![Multibanco](docs/capturas/02_multibanco_limpio.png) |
+| **Metas y proyecciones** | **Sugerencias explicables** |
+| ![Metas](docs/capturas/03_metas_ahorro.png) | ![Sugerencias](docs/capturas/04_sugerencias_cta.png) |
+
+</details>
+
 ---
 
 ## Qué hace
