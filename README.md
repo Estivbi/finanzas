@@ -1,5 +1,9 @@
 # finanzas · Stibios
 
+<p>
+  <strong>🇪🇸 Español</strong> · <a href="README.en.md">🇬🇧 English</a>
+</p>
+
 Herramienta **100% local y privada** de finanzas personales escrita en **Rust** (`axum` + `rusqlite`) y **React + TypeScript** (embebido en el binario con `rust-embed`).
 
 Tus extractos bancarios **nunca salen de tu equipo**: sin nube, sin cuentas externas, sin telemetría y escuchando únicamente en `127.0.0.1`.
@@ -142,6 +146,12 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
+
+---
+
+## Instalación asistida y bancos a medida
+
+¿Prefieres que te lo dejemos instalado y configurado en tu Mac/PC o VPS privado (con acceso seguro desde móvil vía Tailscale) o necesitas añadir tu banco? Visita [stibios.com](https://www.stibios.com/).
 
 ---
 
