@@ -1,21 +1,53 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Banco, RespuestaImportar, importarArchivo } from "../api";
+import { IconoArchivo } from "./Iconos";
 
 interface Props {
   onImportado: () => Promise<void>;
 }
 
+const BANCOS: { id: Banco; nombre: string; formatos: string }[] = [
+  { id: "revolut", nombre: "Revolut", formatos: "Extracto .csv (ES / EN)" },
+  { id: "bbva", nombre: "BBVA", formatos: "Excel .xlsx o .csv" },
+  {
+    id: "trade_republic",
+    nombre: "Trade Republic",
+    formatos: "Extracto .pdf o .csv",
+  },
+];
+
 export function VistaImportar({ onImportado }: Props) {
   const [banco, setBanco] = useState<Banco>("revolut");
   const [archivo, setArchivo] = useState<File | null>(null);
+  const [arrastrando, setArrastrando] = useState(false);
   const [cargando, setCargando] = useState(false);
   const [resultado, setResultado] = useState<RespuestaImportar | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  function seleccionarArchivo(f: File | null) {
+    setArchivo(f);
+    setError(null);
+    if (!f) return;
+    const nombre = f.name.toLowerCase();
+    if (nombre.endsWith(".xlsx")) {
+      setBanco("bbva");
+    } else if (nombre.endsWith(".pdf")) {
+      setBanco("trade_republic");
+    }
+  }
+
+  function manejarDrop(e: React.DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setArrastrando(false);
+    const f = e.dataTransfer.files?.[0] ?? null;
+    seleccionarArchivo(f);
+  }
 
   async function enviar(e: React.FormEvent) {
     e.preventDefault();
     if (!archivo) {
-      setError("Selecciona primero un archivo (.csv, .xlsx o .pdf).");
+      setError("Arrastra o selecciona primero un archivo (.csv, .xlsx o .pdf).");
       return;
     }
 
@@ -38,38 +70,99 @@ export function VistaImportar({ onImportado }: Props) {
   return (
     <section className="card">
       <h2>Importar extracto bancario</h2>
-      <p className="vacio">
-        Admite CSV (Revolut, BBVA, Trade Republic), Excel <code>.xlsx</code>{" "}
-        (BBVA) y extractos <code>.pdf</code> (Trade Republic). Todo se procesa
-        en tu Mac (127.0.0.1) y volver a importar el mismo archivo no crea
-        duplicados.
+      <p className="vacio" style={{ marginBottom: "1rem" }}>
+        Todo se procesa localmente en <code>127.0.0.1</code> sin salir de tu
+        equipo. Volver a importar el mismo archivo nunca crea duplicados.
       </p>
 
-      <form className="fila-form" onSubmit={enviar}>
-        <label className="campo">
-          Banco
-          <select
-            value={banco}
-            onChange={(e) => setBanco(e.target.value as Banco)}
-          >
-            <option value="revolut">Revolut (.csv)</option>
-            <option value="bbva">BBVA (.csv / .xlsx)</option>
-            <option value="trade_republic">Trade Republic (.pdf / .csv)</option>
-          </select>
-        </label>
+      <form onSubmit={enviar}>
+        <div
+          className="banco-selector"
+          role="radiogroup"
+          aria-label="Selecciona tu banco"
+        >
+          {BANCOS.map((b) => (
+            <button
+              key={b.id}
+              type="button"
+              role="radio"
+              aria-checked={banco === b.id}
+              className={`banco-opcion ${banco === b.id ? "activo" : ""}`}
+              onClick={() => setBanco(b.id)}
+            >
+              <strong>{b.nombre}</strong>
+              <span>{b.formatos}</span>
+            </button>
+          ))}
+        </div>
 
-        <label className="campo">
-          Archivo
+        <div
+          className={`dropzone ${arrastrando ? "activa" : ""}`}
+          role="button"
+          tabIndex={0}
+          aria-label="Seleccionar o arrastrar extracto bancario"
+          onClick={() => inputRef.current?.click()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              inputRef.current?.click();
+            }
+          }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setArrastrando(true);
+          }}
+          onDragLeave={() => setArrastrando(false)}
+          onDrop={manejarDrop}
+        >
           <input
+            ref={inputRef}
             type="file"
+            style={{ display: "none" }}
             accept=".csv,.xlsx,.pdf,text/csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            onChange={(e) => setArchivo(e.target.files?.[0] ?? null)}
+            onChange={(e) => seleccionarArchivo(e.target.files?.[0] ?? null)}
           />
-        </label>
+          <div className="dropzone-icono">
+            <IconoArchivo size={26} />
+          </div>
+          <p className="dropzone-titulo">
+            {arrastrando
+              ? "Suelta el archivo aquí"
+              : "Arrastra tu extracto aquí o haz clic para buscar"}
+          </p>
+          <p className="subtitulo">
+            Admite <code>.csv</code>, <code>.xlsx</code> (BBVA) y{" "}
+            <code>.pdf</code> (Trade Republic) · Máx. 10 MiB
+          </p>
+          {archivo && (
+            <span className="dropzone-archivo">
+              {archivo.name} ({Math.max(1, Math.round(archivo.size / 1024))} KB)
+            </span>
+          )}
+        </div>
 
-        <button className="btn" type="submit" disabled={cargando}>
-          {cargando ? "Importando..." : "Importar"}
-        </button>
+        <div className="fila-form" style={{ justifyContent: "flex-end" }}>
+          {archivo && (
+            <button
+              type="button"
+              className="btn-sec"
+              onClick={() => {
+                setArchivo(null);
+                setResultado(null);
+                setError(null);
+              }}
+            >
+              Limpiar
+            </button>
+          )}
+          <button
+            className="btn"
+            type="submit"
+            disabled={cargando || !archivo}
+          >
+            {cargando ? "Importando..." : "Importar extracto"}
+          </button>
+        </div>
       </form>
 
       {error && <div className="alerta error">{error}</div>}
