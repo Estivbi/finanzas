@@ -3,14 +3,17 @@ import {
   AnalisisRecurrentes,
   ETIQUETA_BANCO,
   ETIQUETA_TIPO,
+  Movimiento,
   Resumen,
   formatearDinero,
   obtenerResumen,
 } from "../api";
+import { GraficaMensual } from "./GraficaMensual";
 
 interface Props {
   resumen: Resumen | null;
   recurrentes: AnalisisRecurrentes | null;
+  movimientos: Movimiento[];
 }
 
 function rangoDeMes(mesIso: string): { desde: string; hasta: string } | null {
@@ -26,7 +29,11 @@ function rangoDeMes(mesIso: string): { desde: string; hasta: string } | null {
   };
 }
 
-export function VistaResumen({ resumen: resumenInicial, recurrentes }: Props) {
+export function VistaResumen({
+  resumen: resumenInicial,
+  recurrentes,
+  movimientos,
+}: Props) {
   const [resumen, setResumen] = useState<Resumen | null>(resumenInicial);
   const [mesFiltro, setMesFiltro] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -60,6 +67,10 @@ export function VistaResumen({ resumen: resumenInicial, recurrentes }: Props) {
   const gastosPorCategoria = resumen.por_categoria
     .filter((c) => c.gastos < 0)
     .sort((a, b) => a.gastos - b.gastos);
+  const totalGastosAbs = gastosPorCategoria.reduce(
+    (sum, item) => sum + Math.abs(item.gastos),
+    0
+  );
   const maxGastoAbs = gastosPorCategoria.reduce(
     (max, item) => Math.max(max, Math.abs(item.gastos)),
     1
@@ -111,7 +122,7 @@ export function VistaResumen({ resumen: resumenInicial, recurrentes }: Props) {
         const sobrante =
           cap.margen_libre_mensual - cap.gastos_variables_medios_mensuales;
         return (
-          <section className="card" key={`cap-${cap.divisa}`}>
+          <section className="card card-destacada" key={`cap-${cap.divisa}`}>
             <h2>
               ¿Qué me puedo permitir? ({cap.divisa} · media de{" "}
               {cap.meses_analizados}{" "}
@@ -202,33 +213,45 @@ export function VistaResumen({ resumen: resumenInicial, recurrentes }: Props) {
         </div>
       ))}
 
+      {!mesFiltro && <GraficaMensual movimientos={movimientos} />}
+
       <section className="card">
         <h2>Gastos operativos por categoría</h2>
         {gastosPorCategoria.length === 0 ? (
           <p className="vacio">No hay gastos operativos en el periodo.</p>
         ) : (
           gastosPorCategoria.map((cat) => {
-            const pct = Math.max(
+            const pctBarra = Math.max(
               4,
               Math.round((Math.abs(cat.gastos) / maxGastoAbs) * 100)
             );
+            const pctTotal =
+              totalGastosAbs > 0
+                ? Math.round((Math.abs(cat.gastos) / totalGastosAbs) * 100)
+                : 0;
             return (
               <div
                 key={`${cat.categoria}-${cat.divisa}`}
                 className="barra-fila"
               >
-                <span>
-                  {cat.categoria} ({cat.divisa})
+                <span className="barra-etiqueta">
+                  <span>
+                    {cat.categoria} ({cat.divisa})
+                  </span>
+                  <span className="barra-pct">{pctTotal}%</span>
                 </span>
                 <div
                   className="barra-fondo"
                   role="progressbar"
                   aria-label={`${cat.categoria} ${formatearDinero(cat.gastos, cat.divisa)}`}
-                  aria-valuenow={pct}
+                  aria-valuenow={pctBarra}
                   aria-valuemin={0}
                   aria-valuemax={100}
                 >
-                  <div className="barra-relleno" style={{ width: `${pct}%` }} />
+                  <div
+                    className="barra-relleno"
+                    style={{ width: `${pctBarra}%` }}
+                  />
                 </div>
                 <span className="num negativo">
                   {formatearDinero(cat.gastos, cat.divisa)}

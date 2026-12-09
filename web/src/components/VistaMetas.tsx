@@ -132,46 +132,67 @@ export function VistaMetas({ metas, onCambio }: Props) {
                   display: "flex",
                   justifyContent: "space-between",
                   alignItems: "center",
-                  marginBottom: "0.5rem",
+                  gap: "0.75rem",
+                  marginBottom: "0.65rem",
+                  flexWrap: "wrap",
                 }}
               >
-                <h3 style={{ margin: 0 }}>{m.nombre}</h3>
-                <span className={`badge ${p.estado}`}>
-                  {ETIQUETA_ESTADO[p.estado]}
-                </span>
+                <div>
+                  <h3 style={{ margin: 0 }}>{m.nombre}</h3>
+                  <p className="subtitulo">Fecha objetivo: {m.fecha_objetivo}</p>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                  <span className="barra-pct" style={{ fontWeight: 700, fontSize: "0.88rem" }}>
+                    {pct}%
+                  </span>
+                  <span className={`badge ${p.estado}`}>
+                    {ETIQUETA_ESTADO[p.estado]}
+                  </span>
+                </div>
               </div>
 
               <div
-                className="barra-fondo"
+                className="barra-fondo grande"
                 role="progressbar"
                 aria-label={`Progreso de ${m.nombre}: ${pct}%`}
                 aria-valuenow={pct}
                 aria-valuemin={0}
                 aria-valuemax={100}
-                style={{ marginBottom: "0.75rem" }}
               >
                 <div className="barra-relleno ok" style={{ width: `${pct}%` }} />
               </div>
 
-              <p style={{ margin: "0 0 0.35rem" }}>
-                <strong>{formatearDinero(m.ahorrado, m.divisa)}</strong> de{" "}
-                {formatearDinero(m.objetivo, m.divisa)} ({pct}%) · Objetivo:{" "}
-                {m.fecha_objetivo}
-              </p>
-              <p className="subtitulo">
-                Aportación mensual necesaria:{" "}
-                <strong>
-                  {formatearDinero(p.aportacion_mensual_necesaria, m.divisa)}
-                </strong>{" "}
-                · Ahorro medio actual:{" "}
-                <strong>
-                  {formatearDinero(p.ahorro_mensual_estimado, m.divisa)}/mes
-                </strong>{" "}
-                ·{" "}
-                {p.meses_estimados_al_ritmo_actual !== null
-                  ? `Al ritmo actual llegas en ${p.meses_estimados_al_ritmo_actual} meses (${p.fecha_estimada ?? "—"}).`
-                  : "Con el ahorro medio actual no se alcanza la meta."}
-              </p>
+              <div className="meta-metricas">
+                <div>
+                  <span className="meta-metrica-lbl">Ahorrado / Objetivo</span>
+                  <span className="meta-metrica-val">
+                    {formatearDinero(m.ahorrado, m.divisa)} /{" "}
+                    {formatearDinero(m.objetivo, m.divisa)}
+                  </span>
+                </div>
+                <div>
+                  <span className="meta-metrica-lbl">Aportación necesaria</span>
+                  <span className="meta-metrica-val">
+                    {formatearDinero(p.aportacion_mensual_necesaria, m.divisa)}/mes
+                  </span>
+                </div>
+                <div>
+                  <span className="meta-metrica-lbl">Ahorro medio actual</span>
+                  <span
+                    className={`meta-metrica-val ${p.ahorro_mensual_estimado >= 0 ? "positivo" : "negativo"}`}
+                  >
+                    {formatearDinero(p.ahorro_mensual_estimado, m.divisa)}/mes
+                  </span>
+                </div>
+                <div>
+                  <span className="meta-metrica-lbl">Proyección actual</span>
+                  <span className="meta-metrica-val">
+                    {p.meses_estimados_al_ritmo_actual !== null
+                      ? `${p.meses_estimados_al_ritmo_actual} meses (${p.fecha_estimada ?? "—"})`
+                      : "Sin ritmo suficiente"}
+                  </span>
+                </div>
+              </div>
             </section>
           );
         })
