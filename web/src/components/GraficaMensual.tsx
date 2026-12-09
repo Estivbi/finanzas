@@ -167,7 +167,7 @@ export function GraficaMensual({ movimientos }: Props) {
               Gastos
             </span>
             <span className="leyenda-item">
-              <span className="leyenda-punto" style={{ background: "#3b82f6" }} />
+              <span className="leyenda-punto" style={{ background: "#818cf8" }} />
               Ahorro neto
             </span>
           </div>
@@ -278,7 +278,7 @@ export function GraficaMensual({ movimientos }: Props) {
           {puntos.length >= 2 && (
             <polyline
               fill="none"
-              stroke="#3b82f6"
+              stroke="#818cf8"
               strokeWidth="2.5"
               strokeLinejoin="round"
               strokeLinecap="round"
@@ -296,7 +296,7 @@ export function GraficaMensual({ movimientos }: Props) {
                 cx={cx}
                 cy={cy}
                 r={detalle?.mes === p.mes ? 5.5 : 4}
-                fill="#3b82f6"
+                fill="#818cf8"
                 stroke="var(--surface)"
                 strokeWidth="2"
               >
