@@ -1,17 +1,17 @@
 :root {
   color-scheme: light;
-  --bg: #f4f6fb;
-  --bg-subtle: #eef2f8;
+  --bg: #f6f7f9;
+  --bg-subtle: #edeff3;
   --surface: #ffffff;
-  --surface-hover: #f8fafc;
-  --border: #e2e8f0;
-  --border-strong: #cbd5e1;
-  --text: #0f172a;
-  --muted: #64748b;
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-soft: #eff6ff;
-  --accent-border: #bfdbfe;
+  --surface-hover: #f8f9fb;
+  --border: #e3e6ec;
+  --border-strong: #cdd3de;
+  --text: #111318;
+  --muted: #646b78;
+  --accent: #5e6ad2;
+  --accent-hover: #4e5ac2;
+  --accent-soft: #eef0fc;
+  --accent-border: #c7cdf4;
   --ok: #059669;
   --ok-bg: #ecfdf5;
   --ok-border: #a7f3d0;
@@ -21,39 +21,39 @@
   --danger: #dc2626;
   --danger-bg: #fef2f2;
   --danger-border: #fecaca;
-  --bar-track: #e2e8f0;
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-md: 0 4px 16px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --bar-track: #e4e7ee;
+  --shadow-sm: 0 1px 2px rgba(17, 19, 24, 0.04);
+  --shadow-md: 0 4px 16px rgba(17, 19, 24, 0.05), 0 1px 3px rgba(17, 19, 24, 0.04);
   --radius: 14px;
   --radius-sm: 9px;
 }
 
 :root[data-tema="dark"] {
   color-scheme: dark;
-  --bg: #0b1120;
-  --bg-subtle: #111a2e;
-  --surface: #131c31;
-  --surface-hover: #18233c;
-  --border: rgba(148, 163, 184, 0.16);
-  --border-strong: rgba(148, 163, 184, 0.28);
-  --text: #f1f5f9;
-  --muted: #94a3b8;
-  --accent: #3b82f6;
-  --accent-hover: #2563eb;
-  --accent-soft: rgba(59, 130, 246, 0.14);
-  --accent-border: rgba(96, 165, 250, 0.35);
+  --bg: #0b0c0f;
+  --bg-subtle: #111318;
+  --surface: #14161c;
+  --surface-hover: #1a1d25;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text: #f3f4f6;
+  --muted: #8b92a2;
+  --accent: #5e6ad2;
+  --accent-hover: #6e7ae0;
+  --accent-soft: rgba(94, 106, 210, 0.13);
+  --accent-border: rgba(129, 140, 248, 0.28);
   --ok: #34d399;
-  --ok-bg: rgba(16, 185, 129, 0.14);
-  --ok-border: rgba(52, 211, 153, 0.3);
+  --ok-bg: rgba(16, 185, 129, 0.12);
+  --ok-border: rgba(52, 211, 153, 0.26);
   --warn: #fbbf24;
-  --warn-bg: rgba(245, 158, 11, 0.14);
-  --warn-border: rgba(251, 191, 36, 0.3);
+  --warn-bg: rgba(245, 158, 11, 0.12);
+  --warn-border: rgba(251, 191, 36, 0.26);
   --danger: #fb7185;
-  --danger-bg: rgba(244, 63, 94, 0.14);
-  --danger-border: rgba(251, 113, 133, 0.3);
-  --bar-track: rgba(148, 163, 184, 0.18);
-  --shadow-sm: 0 1px 2px rgba(2, 6, 23, 0.35);
-  --shadow-md: 0 8px 24px rgba(2, 6, 23, 0.45), 0 1px 3px rgba(2, 6, 23, 0.35);
+  --danger-bg: rgba(244, 63, 94, 0.12);
+  --danger-border: rgba(251, 113, 133, 0.26);
+  --bar-track: rgba(255, 255, 255, 0.09);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.35);
 }
 
 * {
@@ -102,14 +102,14 @@ body {
   width: 40px;
   height: 40px;
   border-radius: 11px;
-  background: linear-gradient(135deg, #2563eb 0%, #10b981 100%);
+  background: linear-gradient(135deg, #5e6ad2 0%, #818cf8 100%);
   color: #ffffff;
   font-weight: 800;
   font-size: 1.15rem;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
+  box-shadow: 0 4px 14px rgba(94, 106, 210, 0.32);
   flex-shrink: 0;
 }
 
@@ -204,7 +204,7 @@ body {
   background: var(--accent);
   color: #ffffff;
   font-weight: 600;
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.3);
+  box-shadow: 0 2px 10px rgba(94, 106, 210, 0.32);
 }
 
 .tab-contador {
@@ -401,7 +401,7 @@ select:focus-visible {
 
 .barra-relleno {
   height: 100%;
-  background: linear-gradient(90deg, var(--accent) 0%, #60a5fa 100%);
+  background: linear-gradient(90deg, #5e6ad2 0%, #818cf8 100%);
   border-radius: 999px;
   transition: width 0.35s ease;
 }
@@ -739,7 +739,7 @@ tbody tr:last-child td {
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #2563eb 0%, #10b981 100%);
+  background: linear-gradient(135deg, #5e6ad2 0%, #818cf8 100%);
   color: #ffffff;
   font-size: 0.72rem;
   font-weight: 700;
