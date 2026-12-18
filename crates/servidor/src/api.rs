@@ -234,9 +234,17 @@ async fn importar(
             .collect();
         aplicar_reglas(&mut resultado.movimientos, &reglas);
 
-        almacen
+        let conteo = almacen
             .insertar_movimientos(&resultado.movimientos)
-            .map_err(|_| error_interno("no se pudieron guardar los movimientos"))?
+            .map_err(|_| error_interno("no se pudieron guardar los movimientos"))?;
+
+        // Se ejecuta aunque no haya movimientos nuevos: reimportar sirve para aplicar
+        // la detección a datos que ya estaban en la base.
+        let traspasos = almacen
+            .reclasificar_traspasos()
+            .map_err(|_| error_interno("no se pudieron clasificar los traspasos"))?;
+        eprintln!("POST /importar traspasos_detectados={traspasos}");
+        conteo
     };
 
     let cab_hex: Vec<String> = cuerpo.iter().take(8).map(|b| format!("{b:02x}")).collect();

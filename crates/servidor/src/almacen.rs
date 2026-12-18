@@ -14,6 +14,7 @@ use nucleo::reglas::{
     PRIORIDAD_CORRECCION_MANUAL, ReglaCategoria, categorizar_concepto, inferir_tipo_movimiento,
     reglas_por_defecto,
 };
+use nucleo::traspasos::{Candidato, emparejar_traspasos};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
@@ -184,6 +185,18 @@ impl Almacen {
             }
 
             tx.pragma_update(None, "user_version", 4)?;
+            tx.commit()?;
+            version = 4;
+        }
+
+        if version < 5 {
+            // Distingue lo que el usuario fijó a mano de lo que clasificó el programa,
+            // para que la clasificación automática nunca pise una decisión suya.
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(
+                "ALTER TABLE movimientos ADD COLUMN tipo_manual INTEGER NOT NULL DEFAULT 0;",
+            )?;
+            tx.pragma_update(None, "user_version", 5)?;
             tx.commit()?;
         }
 
@@ -409,7 +422,7 @@ impl Almacen {
         tipo: TipoMovimiento,
     ) -> Result<Option<MovimientoPersistido>, rusqlite::Error> {
         let filas = self.conn.execute(
-            "UPDATE movimientos SET tipo = ?1 WHERE id = ?2",
+            "UPDATE movimientos SET tipo = ?1, tipo_manual = 1 WHERE id = ?2",
             params![tipo.codigo(), id],
         )?;
         if filas == 0 {
@@ -424,6 +437,70 @@ impl Almacen {
                 Self::mapear_movimiento,
             )
             .optional()
+    }
+
+    /// Marca como `Traspaso` los dos extremos de cada traspaso entre cuentas propias.
+    ///
+    /// Se ejecuta sobre **toda** la base y no solo sobre el lote recién importado: la
+    /// salida y la entrada suelen venir de extractos importados en días distintos.
+    /// Solo considera movimientos `operativo` no fijados a mano, y es idempotente.
+    /// Devuelve cuántos movimientos cambiaron de tipo.
+    pub fn reclasificar_traspasos(&mut self) -> Result<usize, rusqlite::Error> {
+        let tx = self.conn.transaction()?;
+
+        let candidatos: Vec<Candidato> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, banco, cuenta, fecha, importe_centimos, divisa
+                 FROM movimientos
+                 WHERE tipo = 'operativo' AND tipo_manual = 0",
+            )?;
+            let filas = stmt.query_map([], |row| {
+                let banco_txt: String = row.get(1)?;
+                let fecha_txt: String = row.get(3)?;
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    banco_txt,
+                    row.get::<_, String>(2)?,
+                    fecha_txt,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            })?;
+
+            let mut candidatos = Vec::new();
+            for fila in filas {
+                let (id, banco_txt, cuenta, fecha_txt, centimos, divisa) = fila?;
+                // Una fila ilegible no debe abortar la clasificación del resto.
+                let (Some(banco), Ok(fecha)) = (
+                    Banco::desde_codigo(&banco_txt),
+                    NaiveDate::parse_from_str(&fecha_txt, "%Y-%m-%d"),
+                ) else {
+                    continue;
+                };
+                candidatos.push(Candidato {
+                    id,
+                    banco,
+                    cuenta,
+                    fecha,
+                    importe: Dinero::desde_centimos(centimos),
+                    divisa,
+                });
+            }
+            candidatos
+        };
+
+        let mut cambiados = 0usize;
+        {
+            let mut upd = tx.prepare("UPDATE movimientos SET tipo = ?1 WHERE id = ?2")?;
+            for (a, b) in emparejar_traspasos(&candidatos) {
+                for id in [a, b] {
+                    cambiados += upd.execute(params![TipoMovimiento::Traspaso.codigo(), id])?;
+                }
+            }
+        }
+
+        tx.commit()?;
+        Ok(cambiados)
     }
 
     /// Lista todas las metas guardadas ordenadas por fecha objetivo ascendente.
@@ -560,6 +637,61 @@ mod tests {
             tipo: TipoMovimiento::Operativo,
             huella: huella.to_string(),
         }
+    }
+
+    #[test]
+    fn reclasifica_traspasos_emparejados_y_respeta_lo_manual() {
+        let mut almacen = Almacen::en_memoria().expect("almacen en memoria");
+        almacen
+            .insertar_movimientos(&[
+                mov(Banco::Bbva, (2026, 12, 10), -50_000, "Envio ahorro", "h1"),
+                mov(
+                    Banco::TradeRepublic,
+                    (2026, 12, 12),
+                    50_000,
+                    "Deposito",
+                    "h2",
+                ),
+                mov(Banco::Bbva, (2026, 12, 11), -1_200, "Cafeteria", "h3"),
+                // Pareja que el usuario clasificará a mano como operativa.
+                mov(Banco::Bbva, (2026, 12, 20), -7_000, "Pago amigo", "h4"),
+                mov(Banco::Revolut, (2026, 12, 20), 7_000, "Devolucion", "h5"),
+            ])
+            .expect("inserción");
+
+        let todos = almacen
+            .listar_movimientos(&FiltroMovimientos::default())
+            .expect("listar");
+        let id_de = |huella: &str| {
+            todos
+                .iter()
+                .find(|m| m.movimiento.huella == huella)
+                .expect("movimiento")
+                .id
+        };
+        almacen
+            .actualizar_tipo_movimiento(id_de("h4"), TipoMovimiento::Operativo)
+            .expect("reclasificar a mano");
+
+        assert_eq!(almacen.reclasificar_traspasos().expect("reclasificar"), 2);
+        // Idempotente: una segunda pasada no cambia nada.
+        assert_eq!(almacen.reclasificar_traspasos().expect("reclasificar"), 0);
+
+        let tipo = |huella: &str| {
+            almacen
+                .listar_movimientos(&FiltroMovimientos::default())
+                .expect("listar")
+                .into_iter()
+                .find(|m| m.movimiento.huella == huella)
+                .expect("movimiento")
+                .movimiento
+                .tipo
+        };
+        assert_eq!(tipo("h1"), TipoMovimiento::Traspaso);
+        assert_eq!(tipo("h2"), TipoMovimiento::Traspaso);
+        assert_eq!(tipo("h3"), TipoMovimiento::Operativo);
+        assert_eq!(tipo("h4"), TipoMovimiento::Operativo);
+        assert_eq!(tipo("h5"), TipoMovimiento::Operativo);
     }
 
     #[test]
