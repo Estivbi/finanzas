@@ -97,6 +97,20 @@ Cada hito termina con tests en verde, resumen de decisiones y revisión.
 
 ---
 
+## 5.1 Clasificación automática (hito 9, sin IA)
+
+Objetivo: que al importar, la app detecte sola qué movimientos **no** son ingresos ni gastos reales.
+
+**Traspasos entre cuentas propias (fase 1).** Un traspaso aparece como dos movimientos, uno en cada cuenta. Se emparejan por importe y fecha, sin depender del texto del concepto:
+1. Candidatos: movimientos `Operativo` que el usuario no haya clasificado a mano.
+2. Pareja válida: misma divisa, importes iguales y de signo contrario, cuentas distintas (banco o cuenta) y fechas a ≤ 3 días.
+3. Solo se empareja si es **inequívoco**: cada movimiento tiene exactamente una pareja posible. Si hay varias candidatas (p. ej. dos pagos de 50 € y un ingreso de 50 €), no se toca ninguno y se deja al usuario.
+4. Ambos lados pasan a `Traspaso`. Corre tras cada importación sobre **toda** la base, porque los dos extractos pueden importarse en días distintos.
+5. Una reclasificación manual (`PATCH /movimientos/{id}/tipo`) queda marcada y la clasificación automática nunca la pisa.
+6. Los textos inequívocos que ya existen (`traspaso`, `revolut**`, `cambio a …`) siguen marcando traspaso sin pareja. `Incoming/Outgoing transfer` **no** se marca por texto: puede ser un pago a un tercero (alquiler, un amigo) y ocultarlo falsearía los gastos. Esos casos solo se clasifican si aparece su pareja.
+
+Fuera de alcance de esta fase: traspasos entre divisas distintas (importes no iguales), recibos, nómina y préstamos (fase 2), IA (descartada de momento).
+
 ## 6. Criterios de calidad
 - TDD en `nucleo`: cada regla, parser y cálculo con tests, incluidos casos límite (importes negativos, divisas, filas rotas, duplicados, meses de 28/29/30/31 días).
 - `cargo clippy` y `cargo fmt` limpios.
