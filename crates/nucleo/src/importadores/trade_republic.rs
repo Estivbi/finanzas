@@ -35,7 +35,12 @@ impl IndicesColumnas {
         let buscar = |nombre: &'static str| -> Result<usize, ErrorFila> {
             cabeceras
                 .iter()
-                .position(|c| c.trim_start_matches('\u{feff}').trim() == nombre)
+                // El export actual usa minúsculas (`date`, `amount`…) y el antiguo capitalizado.
+                .position(|c| {
+                    c.trim_start_matches('\u{feff}')
+                        .trim()
+                        .eq_ignore_ascii_case(nombre)
+                })
                 .ok_or_else(|| ErrorFila {
                     fila: 1,
                     columna: nombre,
@@ -468,6 +473,22 @@ fecha-mala,Card,Otro Privado,-5.00,EUR
         assert_eq!(res.errores[1].fila, 4);
         assert_eq!(res.errores[1].columna, "Date");
         assert!(!res.errores[1].to_string().contains("Otro Privado"));
+    }
+
+    #[test]
+    fn cabecera_en_minusculas_y_entrecomillada_del_export_actual() {
+        // Cabecera del export actual de Trade Republic: minúsculas, comillas y columnas extra.
+        // Datos 100% sintéticos.
+        let csv_datos = "\
+\"datetime\",\"date\",\"account_type\",\"category\",\"type\",\"asset_class\",\"name\",\"symbol\",\"shares\",\"price\",\"amount\",\"fee\",\"tax\",\"currency\",\"original_amount\",\"original_currency\",\"fx_rate\",\"description\",\"transaction_id\",\"counterparty_name\",\"counterparty_iban\",\"payment_reference\",\"mcc_code\"
+\"2026-01-08T10:00:00Z\",\"2026-01-08\",\"DEFAULT\",\"CASH\",\"CARD_TRANSACTION\",\"\",\"\",\"\",\"\",\"\",\"-32.10\",\"\",\"\",\"EUR\",\"\",\"\",\"\",\"Supermercado Centro\",\"id-1\",\"\",\"\",\"\",\"\"
+";
+        let res = ImportadorTradeRepublic.importar(csv_datos.as_bytes());
+        assert!(res.errores.is_empty(), "errores: {:?}", res.errores);
+        assert_eq!(res.movimientos.len(), 1);
+        assert_eq!(res.movimientos[0].importe, Dinero::desde_centimos(-3_210));
+        assert_eq!(res.movimientos[0].concepto, "Supermercado Centro");
+        assert_eq!(res.movimientos[0].divisa, "EUR");
     }
 
     #[test]
