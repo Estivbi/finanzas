@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Regla, guardarRegla } from "../api";
+import { PanelClasificacion } from "./PanelClasificacion";
 
 interface Props {
   reglas: Regla[];
@@ -41,69 +42,72 @@ export function VistaReglas({ reglas, onCambio }: Props) {
   }
 
   return (
-    <section className="card">
-      <h2>Reglas de categorización</h2>
-      <p className="vacio">
-        Se evalúan por mayor prioridad y patrón más específico. Las correcciones
-        manuales recordadas usan prioridad 100.
-      </p>
+    <>
+      <PanelClasificacion onCambio={onCambio} />
+      <section className="card">
+        <h2>Reglas de categorización</h2>
+        <p className="vacio">
+          Se evalúan por mayor prioridad y patrón más específico. Las correcciones
+          manuales recordadas usan prioridad 100.
+        </p>
 
-      <form className="fila-form" onSubmit={enviar}>
-        <label className="campo">
-          Patrón (subcadena del concepto)
-          <input
-            type="text"
-            placeholder="Ej. gimnasio"
-            value={patron}
-            onChange={(e) => setPatron(e.target.value)}
-          />
-        </label>
-        <label className="campo">
-          Categoría
-          <input
-            type="text"
-            placeholder="Ej. Deporte"
-            value={categoria}
-            onChange={(e) => setCategoria(e.target.value)}
-          />
-        </label>
-        <label className="campo">
-          Prioridad
-          <input
-            type="number"
-            value={prioridad}
-            onChange={(e) => setPrioridad(e.target.value)}
-            style={{ width: "90px" }}
-          />
-        </label>
-        <button className="btn" type="submit">
-          Guardar regla
-        </button>
-      </form>
+        <form className="fila-form" onSubmit={enviar}>
+          <label className="campo">
+            Patrón (subcadena del concepto)
+            <input
+              type="text"
+              placeholder="Ej. gimnasio"
+              value={patron}
+              onChange={(e) => setPatron(e.target.value)}
+            />
+          </label>
+          <label className="campo">
+            Categoría
+            <input
+              type="text"
+              placeholder="Ej. Deporte"
+              value={categoria}
+              onChange={(e) => setCategoria(e.target.value)}
+            />
+          </label>
+          <label className="campo">
+            Prioridad
+            <input
+              type="number"
+              value={prioridad}
+              onChange={(e) => setPrioridad(e.target.value)}
+              style={{ width: "90px" }}
+            />
+          </label>
+          <button className="btn" type="submit">
+            Guardar regla
+          </button>
+        </form>
 
-      {mensaje && <div className="alerta ok">{mensaje}</div>}
-      {error && <div className="alerta error">{error}</div>}
+        {mensaje && <div className="alerta ok">{mensaje}</div>}
+        {error && <div className="alerta error">{error}</div>}
 
-      <div className="tabla-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Patrón</th>
-              <th>Categoría</th>
-              <th className="num">Prioridad</th>
-            </tr>
-          </thead>
-          <tbody>
-            {reglas.map((r) => (
-              <tr key={r.id}>
-                <td>{r.patron}</td>
-                <td>{r.categoria}</td>
-                <td className="num">{r.prioridad}</td>
+        <div className="tabla-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Patrón</th>
+                <th>Categoría</th>
+                <th className="num">Prioridad</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
+            </thead>
+            <tbody>
+              {reglas.map((r) => (
+                <tr key={r.id}>
+                  <td>{r.patron}</td>
+                  <td>{r.categoria}</td>
+                  <td className="num">{r.prioridad}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </>
   );
 }

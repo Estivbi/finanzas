@@ -168,6 +168,51 @@ pub fn analizar_recurrentes(movimientos: &[Movimiento]) -> AnalisisRecurrentes {
     }
 }
 
+/// Categoría automática de una serie mensual de ingresos.
+pub const CATEGORIA_NOMINA: &str = "Nómina";
+/// Categoría automática de una serie mensual de cargos.
+pub const CATEGORIA_RECIBOS: &str = "Recibos";
+
+/// Identifica una serie: concepto normalizado, divisa y signo (ingreso o gasto).
+pub type ClaveRecurrente = (String, String, bool);
+
+/// Conjunto de series detectadas, para consultar movimiento a movimiento sin repetir
+/// el análisis completo.
+pub fn claves_recurrentes(analisis: &AnalisisRecurrentes) -> HashSet<ClaveRecurrente> {
+    analisis
+        .recurrentes
+        .iter()
+        .map(|r| {
+            (
+                r.concepto_normalizado.clone(),
+                r.divisa.clone(),
+                r.es_ingreso,
+            )
+        })
+        .collect()
+}
+
+/// Categoría que corresponde a un movimiento por pertenecer a una serie mensual
+/// estable: `Nómina` si entra dinero, `Recibos` si sale. `None` si no es recurrente.
+pub fn categoria_por_recurrencia(
+    concepto: &str,
+    divisa: &str,
+    importe: Dinero,
+    claves: &HashSet<ClaveRecurrente>,
+) -> Option<&'static str> {
+    let es_ingreso = importe.centimos() >= 0;
+    let clave = (
+        normalizar_concepto(concepto),
+        divisa.to_string(),
+        es_ingreso,
+    );
+    claves.contains(&clave).then_some(if es_ingreso {
+        CATEGORIA_NOMINA
+    } else {
+        CATEGORIA_RECIBOS
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,5 +294,28 @@ mod tests {
             analisis.por_divisa[0].gastos_variables,
             Dinero::desde_centimos(-13_000)
         );
+    }
+
+    #[test]
+    fn categoria_por_recurrencia_distingue_nomina_recibos_y_lo_puntual() {
+        let datos = vec![
+            mov((2026, 10, 28), "Pago empresa", 240_000),
+            mov((2026, 11, 28), "Pago empresa", 240_000),
+            mov((2026, 12, 28), "Pago empresa", 240_000),
+            mov((2026, 10, 5), "Cargo gimnasio", -3_000),
+            mov((2026, 11, 5), "Cargo gimnasio", -3_000),
+            mov((2026, 12, 5), "Cargo gimnasio", -3_000),
+            mov((2026, 12, 9), "Cafeteria Sol", -250),
+        ];
+        let claves = claves_recurrentes(&analizar_recurrentes(&datos));
+        let cat = |concepto: &str, centimos: i64| {
+            categoria_por_recurrencia(concepto, "EUR", Dinero::desde_centimos(centimos), &claves)
+        };
+
+        assert_eq!(cat("Pago empresa", 240_000), Some(CATEGORIA_NOMINA));
+        assert_eq!(cat("Cargo gimnasio", -3_000), Some(CATEGORIA_RECIBOS));
+        assert_eq!(cat("Cafeteria Sol", -250), None);
+        // Mismo concepto pero con signo contrario no es la misma serie.
+        assert_eq!(cat("Cargo gimnasio", 3_000), None);
     }
 }
