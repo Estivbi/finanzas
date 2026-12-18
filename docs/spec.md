@@ -111,6 +111,10 @@ Objetivo: que al importar, la app detecte sola qué movimientos **no** son ingre
 
 Fuera de alcance de esta fase: traspasos entre divisas distintas (importes no iguales), recibos, nómina y préstamos (fase 2), IA (descartada de momento).
 
+## 5.2 Resumen por periodo
+
+Toda cifra del resumen dice a qué periodo corresponde. El periodo se elige por **año** y, opcionalmente, **mes** (o "todo el histórico"). Abre en el año en curso si tiene datos; si aún no (p. ej. enero antes de importar), en el último año con datos. Cada año anterior queda consultable en el selector con sus datos intactos. La gráfica mensual muestra los meses del año elegido. La tabla de recurrentes sigue siendo de todo el histórico y así lo indica.
+
 ## 6. Criterios de calidad
 - TDD en `nucleo`: cada regla, parser y cálculo con tests, incluidos casos límite (importes negativos, divisas, filas rotas, duplicados, meses de 28/29/30/31 días).
 - `cargo clippy` y `cargo fmt` limpios.

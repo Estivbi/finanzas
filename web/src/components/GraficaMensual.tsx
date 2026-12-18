@@ -3,6 +3,8 @@ import { Movimiento, formatearDinero } from "../api";
 
 interface Props {
   movimientos: Movimiento[];
+  /** Año a mostrar; `null` = últimos 12 meses con datos. */
+  anio?: number | null;
 }
 
 interface PuntoMes {
@@ -46,7 +48,7 @@ function formatearEjeCorto(centimos: number, divisa: string): string {
   return `${euros} ${simbolo}`;
 }
 
-export function GraficaMensual({ movimientos }: Props) {
+export function GraficaMensual({ movimientos, anio = null }: Props) {
   const divisas = useMemo(() => {
     const mapa = new Map<string, number>();
     for (const m of movimientos) {
@@ -67,6 +69,7 @@ export function GraficaMensual({ movimientos }: Props) {
     const porMes = new Map<string, { ingresos: number; gastosAbs: number }>();
     for (const m of movimientos) {
       if (m.tipo !== "operativo" || m.divisa !== divisa) continue;
+      if (anio !== null && !m.fecha.startsWith(`${anio}-`)) continue;
       const mes = m.fecha.slice(0, 7);
       if (mes.length !== 7) continue;
       const actual = porMes.get(mes) ?? { ingresos: 0, gastosAbs: 0 };
@@ -88,7 +91,7 @@ export function GraficaMensual({ movimientos }: Props) {
         gastosAbs: d.gastosAbs,
         neto: d.ingresos - d.gastosAbs,
       }));
-  }, [movimientos, divisa]);
+  }, [movimientos, divisa, anio]);
 
   if (puntos.length === 0) {
     return null;

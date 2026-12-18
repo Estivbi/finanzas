@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AnalisisRecurrentes,
   ETIQUETA_BANCO,
@@ -8,6 +8,14 @@ import {
   formatearDinero,
   obtenerResumen,
 } from "../api";
+import {
+  Periodo,
+  aniosDisponibles,
+  etiquetaPeriodo,
+  periodoPorDefecto,
+  rangoDeFechas,
+  rangoDePeriodo,
+} from "../periodo";
 import { GraficaMensual } from "./GraficaMensual";
 
 interface Props {
@@ -16,49 +24,144 @@ interface Props {
   movimientos: Movimiento[];
 }
 
-function rangoDeMes(mesIso: string): { desde: string; hasta: string } | null {
-  const partes = mesIso.split("-");
-  if (partes.length !== 2) return null;
-  const anio = Number.parseInt(partes[0], 10);
-  const mes = Number.parseInt(partes[1], 10);
-  if (!Number.isFinite(anio) || !Number.isFinite(mes)) return null;
-  const ultimoDia = new Date(anio, mes, 0).getDate();
-  return {
-    desde: `${partes[0]}-${partes[1]}-01`,
-    hasta: `${partes[0]}-${partes[1]}-${String(ultimoDia).padStart(2, "0")}`,
-  };
-}
+const NOMBRES_MES = [
+  "enero", "febrero", "marzo", "abril", "mayo", "junio",
+  "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+];
+
+const claveDe = (p: Periodo) => `${p.anio ?? "todo"}-${p.mes ?? "todo"}`;
 
 export function VistaResumen({
   resumen: resumenInicial,
   recurrentes,
   movimientos,
 }: Props) {
-  const [resumen, setResumen] = useState<Resumen | null>(resumenInicial);
-  const [mesFiltro, setMesFiltro] = useState("");
+  // Lo que el usuario eligió; mientras no elija, se usa el periodo por defecto
+  // (año en curso), calculado en cada render para que siga a los datos cargados.
+  const [elegido, setElegido] = useState<Periodo | null>(null);
+  const [cargado, setCargado] = useState<{
+    clave: string;
+    resumen: Resumen;
+  } | null>(
+    resumenInicial ? { clave: claveDe({ anio: null, mes: null }), resumen: resumenInicial } : null
+  );
   const [error, setError] = useState<string | null>(null);
 
-  async function cambiarMes(valor: string) {
-    setMesFiltro(valor);
-    setError(null);
-    try {
-      const rango = valor ? rangoDeMes(valor) : null;
-      const nuevo = await obtenerResumen(rango ?? undefined);
-      setResumen(nuevo);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Error al filtrar el periodo"
-      );
-    }
-  }
+  const anios = useMemo(
+    () => aniosDisponibles(movimientos.map((m) => m.fecha)),
+    [movimientos]
+  );
+  const rangoDatos = useMemo(
+    () => rangoDeFechas(movimientos.map((m) => m.fecha)),
+    [movimientos]
+  );
+  const periodo = elegido ?? periodoPorDefecto(new Date().getFullYear(), anios);
+  const clave = claveDe(periodo);
+  const etiqueta = etiquetaPeriodo(periodo, rangoDatos);
 
-  if (!resumen || resumen.total_movimientos === 0) {
+  // Pide el resumen del periodo activo. Si el periodo cambia antes de que llegue la
+  // respuesta, se descarta para no pintar cifras de un periodo con la etiqueta de otro.
+  useEffect(() => {
+    if (cargado?.clave === clave) return;
+    let cancelado = false;
+    setError(null);
+    obtenerResumen(rangoDePeriodo(periodo))
+      .then((nuevo) => {
+        if (!cancelado) setCargado({ clave, resumen: nuevo });
+      })
+      .catch((err) => {
+        if (!cancelado) {
+          setError(
+            err instanceof Error ? err.message : "Error al filtrar el periodo"
+          );
+        }
+      });
+    return () => {
+      cancelado = true;
+    };
+    // `periodo` se deriva de `clave`; depender de la clave evita relanzar en bucle.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clave, cargado?.clave]);
+
+  const resumen = cargado?.clave === clave ? cargado.resumen : null;
+
+  if (movimientos.length === 0) {
     return (
       <section className="card">
         <h2>Resumen</h2>
         <p className="vacio">
           Todavía no hay movimientos importados. Ve a la pestaña{" "}
           <strong>Importar</strong> para cargar tus extractos.
+        </p>
+      </section>
+    );
+  }
+
+  const selectorPeriodo = (
+    <div className="fila-form" style={{ marginBottom: 0 }}>
+      <label className="campo">
+        Año
+        <select
+          value={periodo.anio ?? ""}
+          onChange={(e) =>
+            setElegido({
+              anio: e.target.value ? Number.parseInt(e.target.value, 10) : null,
+              mes: null,
+            })
+          }
+        >
+          <option value="">Todo el histórico</option>
+          {anios.map((a) => (
+            <option key={a} value={a}>
+              {a}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="campo">
+        Mes
+        <select
+          value={periodo.mes ?? ""}
+          disabled={periodo.anio === null}
+          onChange={(e) =>
+            setElegido({
+              anio: periodo.anio,
+              mes: e.target.value ? Number.parseInt(e.target.value, 10) : null,
+            })
+          }
+        >
+          <option value="">Todo el año</option>
+          {NOMBRES_MES.map((nombre, i) => (
+            <option key={nombre} value={i + 1}>
+              {nombre}
+            </option>
+          ))}
+        </select>
+      </label>
+    </div>
+  );
+
+  if (!resumen || resumen.total_movimientos === 0) {
+    return (
+      <section className="card">
+        <div
+          className="fila-form"
+          style={{ marginBottom: 0, justifyContent: "space-between" }}
+        >
+          <h2 style={{ marginBottom: 0 }}>Resumen · {etiqueta}</h2>
+          {selectorPeriodo}
+        </div>
+        {error && (
+          <div className="alerta error" style={{ marginTop: "0.75rem" }}>
+            {error}
+          </div>
+        )}
+        <p className="vacio">
+          {resumen
+            ? "No hay movimientos en este periodo."
+            : error
+              ? ""
+              : "Cargando…"}
         </p>
       </section>
     );
@@ -84,32 +187,16 @@ export function VistaResumen({
           style={{ marginBottom: 0, justifyContent: "space-between" }}
         >
           <div>
-            <h2 style={{ marginBottom: "0.2rem" }}>Mapa financiero real</h2>
+            <h2 style={{ marginBottom: "0.2rem" }}>
+              Mapa financiero real · {etiqueta}
+            </h2>
             <p className="subtitulo">
               Solo cuenta movimientos <strong>operativos</strong> (
               {resumen.movimientos_operativos} de {resumen.total_movimientos}).
               Préstamos, traspasos e inversiones van aparte.
             </p>
           </div>
-          <div className="fila-form" style={{ marginBottom: 0 }}>
-            <label className="campo">
-              Periodo (mes)
-              <input
-                type="month"
-                value={mesFiltro}
-                onChange={(e) => void cambiarMes(e.target.value)}
-              />
-            </label>
-            {mesFiltro && (
-              <button
-                type="button"
-                className="btn-sec"
-                onClick={() => void cambiarMes("")}
-              >
-                Ver todo
-              </button>
-            )}
-          </div>
+          {selectorPeriodo}
         </div>
         {error && (
           <div className="alerta error" style={{ marginTop: "0.75rem" }}>
@@ -124,7 +211,7 @@ export function VistaResumen({
         return (
           <section className="card card-destacada" key={`cap-${cap.divisa}`}>
             <h2>
-              ¿Qué me puedo permitir? ({cap.divisa} · media de{" "}
+              ¿Qué me puedo permitir? ({cap.divisa} · {etiqueta} · media de{" "}
               {cap.meses_analizados}{" "}
               {cap.meses_analizados === 1 ? "mes" : "meses"})
             </h2>
@@ -185,19 +272,19 @@ export function VistaResumen({
       {resumen.por_divisa.map((div) => (
         <div key={div.divisa} className="grid-cards">
           <div className="card">
-            <p className="kpi-etiqueta">Ingresos reales ({div.divisa})</p>
+            <p className="kpi-etiqueta">Ingresos reales ({div.divisa}) · {etiqueta}</p>
             <p className="kpi-valor positivo">
               {formatearDinero(div.ingresos, div.divisa)}
             </p>
           </div>
           <div className="card">
-            <p className="kpi-etiqueta">Gastos reales ({div.divisa})</p>
+            <p className="kpi-etiqueta">Gastos reales ({div.divisa}) · {etiqueta}</p>
             <p className="kpi-valor negativo">
               {formatearDinero(div.gastos, div.divisa)}
             </p>
           </div>
           <div className="card">
-            <p className="kpi-etiqueta">Ahorro neto ({div.divisa})</p>
+            <p className="kpi-etiqueta">Ahorro neto ({div.divisa}) · {etiqueta}</p>
             <p
               className={`kpi-valor ${div.neto >= 0 ? "positivo" : "negativo"}`}
             >
@@ -205,7 +292,7 @@ export function VistaResumen({
             </p>
           </div>
           <div className="card">
-            <p className="kpi-etiqueta">Tasa de ahorro ({div.divisa})</p>
+            <p className="kpi-etiqueta">Tasa de ahorro ({div.divisa}) · {etiqueta}</p>
             <p className="kpi-valor">
               {div.tasa_ahorro_pct !== null ? `${div.tasa_ahorro_pct}%` : "—"}
             </p>
@@ -213,7 +300,9 @@ export function VistaResumen({
         </div>
       ))}
 
-      {!mesFiltro && <GraficaMensual movimientos={movimientos} />}
+      {periodo.mes === null && (
+        <GraficaMensual movimientos={movimientos} anio={periodo.anio} />
+      )}
 
       <section className="card">
         <h2>Gastos operativos por categoría</h2>
@@ -340,7 +429,7 @@ export function VistaResumen({
 
       {recurrentes && (
         <section className="card">
-          <h2>Gastos fijos vs variables y recurrentes</h2>
+          <h2>Gastos fijos vs variables y recurrentes · todo el histórico</h2>
           {recurrentes.por_divisa.length > 0 && (
             <div className="tabla-wrap">
               <table>
