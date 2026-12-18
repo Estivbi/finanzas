@@ -194,3 +194,21 @@ Cada decisión incluye contexto, alternativas descartadas, decisión adoptada y 
   - *Emparejado voraz por fecha más cercana:* clasificaría gastos reales como traspaso cuando coinciden importes. Se prefiere no clasificar a clasificar mal, porque el usuario puede corregir a mano pero no ve lo que se clasificó mal sin avisar.
 - **Consecuencias:** Menos ingresos y gastos falsos sin IA ni dependencias. Límite conocido: no cubre traspasos con cambio de divisa ni importes que difieran por comisión.
 
+
+
+---
+
+## 0013 - Resumen por periodo con etiqueta explícita (año en curso por defecto)
+- **Fecha:** 2026-12-18
+- **Estado:** Propuesta
+- **Contexto:** El resumen sumaba todo el histórico cargado sin decirlo. "Ingresos reales: 7.113,72 €" parecía el dato de un mes cuando eran varios, y con el cambio de año los datos de 2026 se mezclarían con los de 2027.
+- **Decisión:**
+  - Selector de año y mes en `VistaResumen`; por defecto el año en curso (o el último con datos). Cada tarjeta lleva la etiqueta de su periodo.
+  - Lógica pura en `web/src/periodo.ts`, probada con `node --test` (Node ≥ 22.6, `--experimental-strip-types`). Cero dependencias nuevas; el script `npm test` es lo único añadido.
+  - Cada resumen se guarda con la clave del periodo que lo generó y solo se pinta si coincide con el periodo activo, para no mostrar cifras de un periodo bajo la etiqueta de otro mientras carga.
+  - Los tests se excluyen del `tsc` del bundle (`tsconfig.json`) en lugar de instalar `@types/node`.
+- **Alternativas descartadas:**
+  - *Añadir Vitest:* dependencia de desarrollo con árbol grande para probar cuatro funciones puras.
+  - *Calcular el periodo en el backend:* `/resumen` ya acepta `desde` y `hasta`; no hacía falta tocarlo.
+- **Consecuencias:** Ninguna cifra es ambigua y los años pasados se archivan solos. Deuda: `npm test` usa una opción experimental de Node; si cambia, hay que ajustar el script. Las tablas de recurrentes siguen siendo de todo el histórico.
+
