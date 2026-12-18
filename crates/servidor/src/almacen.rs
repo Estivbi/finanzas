@@ -4,15 +4,20 @@
 //! dependencias externas de migración. La deduplicación al importar es atómica
 //! gracias a la restricción `UNIQUE(huella)` + `INSERT OR IGNORE`.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use chrono::NaiveDate;
 use nucleo::importadores::normalizar_concepto;
 use nucleo::metas::Meta;
 use nucleo::modelo::{Banco, Dinero, Movimiento, TipoMovimiento};
+use nucleo::recurrentes::{
+    CATEGORIA_NOMINA, CATEGORIA_RECIBOS, analizar_recurrentes, categoria_por_recurrencia,
+    claves_recurrentes,
+};
 use nucleo::reglas::{
-    PRIORIDAD_CORRECCION_MANUAL, ReglaCategoria, categorizar_concepto, inferir_tipo_movimiento,
-    reglas_por_defecto,
+    PRIORIDAD_CORRECCION_MANUAL, PatronTipo, ReglaCategoria, categorizar_concepto, clasificar_tipo,
+    patrones_tipo_por_defecto, reglas_por_defecto,
 };
 use nucleo::traspasos::{Candidato, emparejar_traspasos};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -35,6 +40,25 @@ pub struct ReglaPersistida {
     pub patron: String,
     pub categoria: String,
     pub prioridad: i32,
+}
+
+/// Patrón de tipo persistido (texto → traspaso, inversión…), editable por el usuario.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PatronTipoPersistido {
+    pub id: i64,
+    #[serde(flatten)]
+    pub patron: PatronTipo,
+}
+
+/// Cuántos movimientos cambió cada paso de `reclasificar_todo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ResumenReclasificacion {
+    /// Movimientos cuyo tipo cambió (por patrón, préstamo o traspaso emparejado).
+    pub tipos: usize,
+    /// Categorías asignadas o cambiadas por una regla.
+    pub categorias_regla: usize,
+    /// Categorías `Nómina`/`Recibos` asignadas, cambiadas o retiradas por recurrencia.
+    pub categorias_recurrentes: usize,
 }
 
 /// Meta de ahorro persistida en SQLite con su identificador local.
@@ -170,14 +194,17 @@ impl Almacen {
 
             // Clasificar automáticamente movimientos ya importados (inversiones, préstamos, traspasos).
             {
-                let mut sel = tx.prepare("SELECT id, concepto FROM movimientos")?;
-                let filas: Vec<(i64, String)> = sel
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                let mut sel =
+                    tx.prepare("SELECT id, concepto, importe_centimos FROM movimientos")?;
+                let filas: Vec<(i64, String, i64)> = sel
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                     .collect::<Result<_, _>>()?;
 
+                let patrones = patrones_tipo_por_defecto();
                 let mut upd = tx.prepare("UPDATE movimientos SET tipo = ?1 WHERE id = ?2")?;
-                for (id, concepto) in filas {
-                    let tipo = inferir_tipo_movimiento(&concepto);
+                for (id, concepto, centimos) in filas {
+                    let tipo =
+                        clasificar_tipo(&concepto, Dinero::desde_centimos(centimos), &patrones);
                     if tipo != TipoMovimiento::Operativo {
                         upd.execute(params![tipo.codigo(), id])?;
                     }
@@ -197,6 +224,37 @@ impl Almacen {
                 "ALTER TABLE movimientos ADD COLUMN tipo_manual INTEGER NOT NULL DEFAULT 0;",
             )?;
             tx.pragma_update(None, "user_version", 5)?;
+            tx.commit()?;
+            version = 5;
+        }
+
+        if version < 6 {
+            // Patrones de tipo editables (antes fijos en el código) y reglas de categoría
+            // nuevas para quien ya tenía la base creada. `INSERT OR IGNORE` respeta
+            // cualquier regla que el usuario hubiera creado con el mismo patrón.
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS patrones_tipo (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    patron TEXT NOT NULL UNIQUE,
+                    tipo TEXT NOT NULL
+                );",
+            )?;
+            {
+                let mut ins = tx.prepare(
+                    "INSERT OR IGNORE INTO patrones_tipo (patron, tipo) VALUES (?1, ?2)",
+                )?;
+                for p in patrones_tipo_por_defecto() {
+                    ins.execute(params![p.patron, p.tipo.codigo()])?;
+                }
+                let mut ins_regla = tx.prepare(
+                    "INSERT OR IGNORE INTO reglas (patron, categoria, prioridad) VALUES (?1, ?2, ?3)",
+                )?;
+                for r in reglas_por_defecto() {
+                    ins_regla.execute(params![r.patron, r.categoria, r.prioridad])?;
+                }
+            }
+            tx.pragma_update(None, "user_version", 6)?;
             tx.commit()?;
         }
 
@@ -439,68 +497,224 @@ impl Almacen {
             .optional()
     }
 
-    /// Marca como `Traspaso` los dos extremos de cada traspaso entre cuentas propias.
-    ///
-    /// Se ejecuta sobre **toda** la base y no solo sobre el lote recién importado: la
-    /// salida y la entrada suelen venir de extractos importados en días distintos.
-    /// Solo considera movimientos `operativo` no fijados a mano, y es idempotente.
-    /// Devuelve cuántos movimientos cambiaron de tipo.
-    pub fn reclasificar_traspasos(&mut self) -> Result<usize, rusqlite::Error> {
-        let tx = self.conn.transaction()?;
+    /// Lista los patrones de tipo, del más largo (más específico) al más corto.
+    pub fn listar_patrones_tipo(&self) -> Result<Vec<PatronTipoPersistido>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, patron, tipo FROM patrones_tipo ORDER BY length(patron) DESC, id ASC",
+        )?;
+        let filas = stmt.query_map([], |row| {
+            let tipo_txt: String = row.get(2)?;
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, tipo_txt))
+        })?;
 
-        let candidatos: Vec<Candidato> = {
-            let mut stmt = tx.prepare(
-                "SELECT id, banco, cuenta, fecha, importe_centimos, divisa
-                 FROM movimientos
-                 WHERE tipo = 'operativo' AND tipo_manual = 0",
-            )?;
-            let filas = stmt.query_map([], |row| {
-                let banco_txt: String = row.get(1)?;
-                let fecha_txt: String = row.get(3)?;
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    banco_txt,
-                    row.get::<_, String>(2)?,
-                    fecha_txt,
-                    row.get::<_, i64>(4)?,
-                    row.get::<_, String>(5)?,
-                ))
-            })?;
-
-            let mut candidatos = Vec::new();
-            for fila in filas {
-                let (id, banco_txt, cuenta, fecha_txt, centimos, divisa) = fila?;
-                // Una fila ilegible no debe abortar la clasificación del resto.
-                let (Some(banco), Ok(fecha)) = (
-                    Banco::desde_codigo(&banco_txt),
-                    NaiveDate::parse_from_str(&fecha_txt, "%Y-%m-%d"),
-                ) else {
-                    continue;
-                };
-                candidatos.push(Candidato {
+        let mut patrones = Vec::new();
+        for fila in filas {
+            let (id, patron, tipo_txt) = fila?;
+            // Un código de tipo desconocido (base editada a mano) se ignora sin romper el resto.
+            if let Some(tipo) = TipoMovimiento::desde_codigo(&tipo_txt) {
+                patrones.push(PatronTipoPersistido {
                     id,
-                    banco,
-                    cuenta,
-                    fecha,
-                    importe: Dinero::desde_centimos(centimos),
-                    divisa,
+                    patron: PatronTipo { patron, tipo },
                 });
             }
-            candidatos
+        }
+        Ok(patrones)
+    }
+
+    /// Crea un patrón de tipo, o cambia el tipo si el patrón ya existía.
+    pub fn guardar_patron_tipo(
+        &mut self,
+        patron: &str,
+        tipo: TipoMovimiento,
+    ) -> Result<PatronTipoPersistido, rusqlite::Error> {
+        let patron = normalizar_concepto(patron);
+        self.conn.execute(
+            "INSERT INTO patrones_tipo (patron, tipo) VALUES (?1, ?2)
+             ON CONFLICT(patron) DO UPDATE SET tipo = excluded.tipo",
+            params![patron, tipo.codigo()],
+        )?;
+        let id: i64 = self.conn.query_row(
+            "SELECT id FROM patrones_tipo WHERE patron = ?1",
+            params![patron],
+            |row| row.get(0),
+        )?;
+        Ok(PatronTipoPersistido {
+            id,
+            patron: PatronTipo { patron, tipo },
+        })
+    }
+
+    /// Borra un patrón de tipo. Devuelve `false` si no existía.
+    pub fn borrar_patron_tipo(&mut self, id: i64) -> Result<bool, rusqlite::Error> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM patrones_tipo WHERE id = ?1", params![id])?
+            > 0)
+    }
+
+    /// Recalcula tipo y categoría de **todo** lo importado con las reglas actuales.
+    ///
+    /// Se calcula entero en memoria y se escribe solo lo que cambia, en una única
+    /// transacción; por eso es idempotente (la segunda pasada da 0 cambios). Orden:
+    /// 1. Tipo por patrones y por signo de préstamo (lo fijado a mano no se toca).
+    /// 2. Traspasos: emparejado de los movimientos que siguen siendo operativos.
+    /// 3. Categoría por regla para lo que no tiene.
+    /// 4. Categoría por recurrencia (`Nómina`/`Recibos`) para lo que siga sin ella.
+    ///
+    /// `Nómina` y `Recibos` se tratan como automáticas y se reevalúan en cada pasada,
+    /// para que una regla nueva pueda sustituirlas. Cualquier otra categoría, venga de
+    /// una regla o de una corrección manual (que crea su propia regla), se respeta.
+    pub fn reclasificar_todo(&mut self) -> Result<ResumenReclasificacion, rusqlite::Error> {
+        let tx = self.conn.transaction()?;
+
+        let patrones: Vec<PatronTipo> = {
+            let mut stmt = tx.prepare("SELECT patron, tipo FROM patrones_tipo")?;
+            let filas = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            let mut v = Vec::new();
+            for fila in filas {
+                let (patron, tipo_txt) = fila?;
+                if let Some(tipo) = TipoMovimiento::desde_codigo(&tipo_txt) {
+                    v.push(PatronTipo { patron, tipo });
+                }
+            }
+            v
+        };
+        let reglas: Vec<ReglaCategoria> = {
+            let mut stmt = tx.prepare("SELECT patron, categoria, prioridad FROM reglas")?;
+            let filas = stmt.query_map([], |row| {
+                Ok(ReglaCategoria {
+                    patron: row.get(0)?,
+                    categoria: row.get(1)?,
+                    prioridad: row.get(2)?,
+                })
+            })?;
+            filas.collect::<Result<_, _>>()?
         };
 
-        let mut cambiados = 0usize;
+        let filas: Vec<(MovimientoPersistido, bool)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, banco, cuenta, fecha, importe_centimos, comision_centimos, divisa,
+                        concepto, categoria, tipo, huella, tipo_manual
+                 FROM movimientos",
+            )?;
+            let filas = stmt.query_map([], |row| {
+                let mov = Self::mapear_movimiento(row)?;
+                let manual: i64 = row.get(11)?;
+                Ok((mov, manual != 0))
+            })?;
+            filas.collect::<Result<_, _>>()?
+        };
+
+        // 1. Tipo por patrones.
+        let mut tipo_final: Vec<TipoMovimiento> = filas
+            .iter()
+            .map(|(m, manual)| {
+                if *manual {
+                    m.movimiento.tipo
+                } else {
+                    clasificar_tipo(&m.movimiento.concepto, m.movimiento.importe, &patrones)
+                }
+            })
+            .collect();
+
+        // 2. Traspasos entre cuentas propias.
+        let candidatos: Vec<Candidato> = filas
+            .iter()
+            .zip(&tipo_final)
+            .filter(|((_, manual), tipo)| !manual && **tipo == TipoMovimiento::Operativo)
+            .map(|((m, _), _)| Candidato {
+                id: m.id,
+                banco: m.movimiento.banco,
+                cuenta: m.movimiento.cuenta.clone(),
+                fecha: m.movimiento.fecha,
+                importe: m.movimiento.importe,
+                divisa: m.movimiento.divisa.clone(),
+            })
+            .collect();
+        let en_pareja: HashSet<i64> = emparejar_traspasos(&candidatos)
+            .into_iter()
+            .flat_map(|(a, b)| [a, b])
+            .collect();
+        for (i, (m, manual)) in filas.iter().enumerate() {
+            if !manual && en_pareja.contains(&m.id) {
+                tipo_final[i] = TipoMovimiento::Traspaso;
+            }
+        }
+
+        // 3. Categoría por regla (las automáticas de recurrencia se reevalúan).
+        let mut cat_final: Vec<Option<String>> = filas
+            .iter()
+            .map(|(m, _)| match m.movimiento.categoria.as_deref() {
+                Some(CATEGORIA_NOMINA | CATEGORIA_RECIBOS) | None => None,
+                Some(otra) => Some(otra.to_string()),
+            })
+            .collect();
+        let mut por_regla = vec![false; filas.len()];
+        for (i, (m, _)) in filas.iter().enumerate() {
+            if cat_final[i].is_none()
+                && let Some(c) = categorizar_concepto(&m.movimiento.concepto, &reglas)
+            {
+                cat_final[i] = Some(c);
+                por_regla[i] = true;
+            }
+        }
+
+        // 4. Categoría por recurrencia, calculada con los tipos ya definitivos.
+        let operativos: Vec<Movimiento> = filas
+            .iter()
+            .zip(&tipo_final)
+            .filter(|(_, tipo)| **tipo == TipoMovimiento::Operativo)
+            .map(|((m, _), _)| m.movimiento.clone())
+            .collect();
+        let claves = claves_recurrentes(&analizar_recurrentes(&operativos));
+        for (i, (m, _)) in filas.iter().enumerate() {
+            if cat_final[i].is_none()
+                && tipo_final[i] == TipoMovimiento::Operativo
+                && let Some(c) = categoria_por_recurrencia(
+                    &m.movimiento.concepto,
+                    &m.movimiento.divisa,
+                    m.movimiento.importe,
+                    &claves,
+                )
+            {
+                cat_final[i] = Some(c.to_string());
+            }
+        }
+
+        // Escritura: solo lo que cambia.
+        let mut resumen = ResumenReclasificacion {
+            tipos: 0,
+            categorias_regla: 0,
+            categorias_recurrentes: 0,
+        };
         {
-            let mut upd = tx.prepare("UPDATE movimientos SET tipo = ?1 WHERE id = ?2")?;
-            for (a, b) in emparejar_traspasos(&candidatos) {
-                for id in [a, b] {
-                    cambiados += upd.execute(params![TipoMovimiento::Traspaso.codigo(), id])?;
+            let mut upd =
+                tx.prepare("UPDATE movimientos SET tipo = ?1, categoria = ?2 WHERE id = ?3")?;
+            for (i, (m, _)) in filas.iter().enumerate() {
+                let tipo_cambia = tipo_final[i] != m.movimiento.tipo;
+                let cat_cambia = cat_final[i] != m.movimiento.categoria;
+                if !tipo_cambia && !cat_cambia {
+                    continue;
+                }
+                upd.execute(params![tipo_final[i].codigo(), cat_final[i], m.id])?;
+                if tipo_cambia {
+                    resumen.tipos += 1;
+                }
+                if cat_cambia {
+                    if por_regla[i] {
+                        resumen.categorias_regla += 1;
+                    } else {
+                        // Asignada por recurrencia, o retirada porque ya no es recurrente.
+                        resumen.categorias_recurrentes += 1;
+                    }
                 }
             }
         }
 
         tx.commit()?;
-        Ok(cambiados)
+        Ok(resumen)
     }
 
     /// Lista todas las metas guardadas ordenadas por fecha objetivo ascendente.
@@ -673,9 +887,9 @@ mod tests {
             .actualizar_tipo_movimiento(id_de("h4"), TipoMovimiento::Operativo)
             .expect("reclasificar a mano");
 
-        assert_eq!(almacen.reclasificar_traspasos().expect("reclasificar"), 2);
+        assert_eq!(almacen.reclasificar_todo().expect("reclasificar").tipos, 2);
         // Idempotente: una segunda pasada no cambia nada.
-        assert_eq!(almacen.reclasificar_traspasos().expect("reclasificar"), 0);
+        assert_eq!(almacen.reclasificar_todo().expect("reclasificar").tipos, 0);
 
         let tipo = |huella: &str| {
             almacen
@@ -692,6 +906,161 @@ mod tests {
         assert_eq!(tipo("h3"), TipoMovimiento::Operativo);
         assert_eq!(tipo("h4"), TipoMovimiento::Operativo);
         assert_eq!(tipo("h5"), TipoMovimiento::Operativo);
+    }
+
+    fn cat_y_tipo(almacen: &Almacen, huella: &str) -> (Option<String>, TipoMovimiento) {
+        let m = almacen
+            .listar_movimientos(&FiltroMovimientos::default())
+            .expect("listar")
+            .into_iter()
+            .find(|m| m.movimiento.huella == huella)
+            .expect("movimiento")
+            .movimiento;
+        (m.categoria, m.tipo)
+    }
+
+    #[test]
+    fn reclasificar_todo_aplica_prestamos_recurrentes_y_terceros_sin_pisar_lo_manual() {
+        let mut almacen = Almacen::en_memoria().expect("almacen en memoria");
+        let mut lote = Vec::new();
+        for (i, mes) in [10u32, 11, 12].into_iter().enumerate() {
+            lote.push(mov(
+                Banco::Bbva,
+                (2026, mes, 28),
+                240_000,
+                "Pago empresa",
+                &format!("n{i}"),
+            ));
+            lote.push(mov(
+                Banco::Bbva,
+                (2026, mes, 5),
+                -3_000,
+                "Cargo gimnasio",
+                &format!("g{i}"),
+            ));
+        }
+        lote.push(mov(
+            Banco::Bbva,
+            (2026, 12, 9),
+            -25_000,
+            "Cuota préstamo coche",
+            "cuota",
+        ));
+        lote.push(mov(
+            Banco::Bbva,
+            (2026, 12, 10),
+            1_000_000,
+            "Abono préstamo coche",
+            "abono",
+        ));
+        lote.push(mov(
+            Banco::Bbva,
+            (2026, 12, 11),
+            -250,
+            "Cafeteria Sol",
+            "cafe",
+        ));
+        lote.push(mov(
+            Banco::TradeRepublic,
+            (2026, 12, 12),
+            5_000,
+            "Transferencia Incoming transfer from Alguien",
+            "tercero",
+        ));
+        lote.push(mov(
+            Banco::Bbva,
+            (2026, 12, 13),
+            1_000_000,
+            "Ingreso hipoteca",
+            "manual",
+        ));
+        almacen.insertar_movimientos(&lote).expect("inserción");
+
+        // El usuario fija a mano que "manual" es operativo: no se debe tocar.
+        let id_manual = almacen
+            .listar_movimientos(&FiltroMovimientos::default())
+            .expect("listar")
+            .into_iter()
+            .find(|m| m.movimiento.huella == "manual")
+            .expect("movimiento")
+            .id;
+        almacen
+            .actualizar_tipo_movimiento(id_manual, TipoMovimiento::Operativo)
+            .expect("manual");
+
+        let r = almacen.reclasificar_todo().expect("reclasificar");
+        assert_eq!(r.tipos, 1); // solo "abono" pasa a Extraordinario
+        assert_eq!(r.categorias_regla, 5); // cuota, abono, café, tercero y el hipoteca manual (su tipo no cambia, su categoría sí)
+        assert_eq!(r.categorias_recurrentes, 6); // 3 de nómina y 3 del gimnasio
+
+        let (cat, tipo) = cat_y_tipo(&almacen, "n0");
+        assert_eq!(
+            (cat.as_deref(), tipo),
+            (Some("Nómina"), TipoMovimiento::Operativo)
+        );
+        let (cat, _) = cat_y_tipo(&almacen, "g1");
+        assert_eq!(cat.as_deref(), Some("Recibos"));
+        let (cat, tipo) = cat_y_tipo(&almacen, "cuota");
+        assert_eq!(
+            (cat.as_deref(), tipo),
+            (Some("Préstamo"), TipoMovimiento::Operativo)
+        );
+        let (_, tipo) = cat_y_tipo(&almacen, "abono");
+        assert_eq!(tipo, TipoMovimiento::Extraordinario);
+        let (cat, tipo) = cat_y_tipo(&almacen, "tercero");
+        assert_eq!(
+            (cat.as_deref(), tipo),
+            (Some("Transferencias y bizums"), TipoMovimiento::Operativo)
+        );
+        let (cat, _) = cat_y_tipo(&almacen, "cafe");
+        assert_eq!(cat.as_deref(), Some("Restauración"));
+        let (_, tipo) = cat_y_tipo(&almacen, "manual");
+        assert_eq!(tipo, TipoMovimiento::Operativo);
+
+        // Idempotente.
+        let otra = almacen.reclasificar_todo().expect("segunda pasada");
+        assert_eq!(
+            (
+                otra.tipos,
+                otra.categorias_regla,
+                otra.categorias_recurrentes
+            ),
+            (0, 0, 0)
+        );
+
+        // Una regla nueva sustituye a la categoría automática "Recibos".
+        almacen
+            .guardar_regla("gimnasio", "Deporte", 10)
+            .expect("regla nueva");
+        let r = almacen.reclasificar_todo().expect("tras regla");
+        assert_eq!(r.categorias_regla, 3);
+        let (cat, _) = cat_y_tipo(&almacen, "g1");
+        assert_eq!(cat.as_deref(), Some("Deporte"));
+    }
+
+    #[test]
+    fn patrones_de_tipo_se_pueden_listar_anadir_y_borrar() {
+        let mut almacen = Almacen::en_memoria().expect("almacen en memoria");
+        let iniciales = almacen.listar_patrones_tipo().expect("listar");
+        assert!(iniciales.iter().any(|p| p.patron.patron == "buy trade"));
+
+        let nuevo = almacen
+            .guardar_patron_tipo("Devolucion Hacienda", TipoMovimiento::Extraordinario)
+            .expect("guardar");
+        assert_eq!(nuevo.patron.patron, "devolucion hacienda");
+        // Mismo patrón: se actualiza el tipo, no se duplica.
+        almacen
+            .guardar_patron_tipo("devolucion hacienda", TipoMovimiento::Traspaso)
+            .expect("actualizar");
+        let tras = almacen.listar_patrones_tipo().expect("listar");
+        assert_eq!(tras.len(), iniciales.len() + 1);
+
+        assert!(almacen.borrar_patron_tipo(nuevo.id).expect("borrar"));
+        assert!(!almacen.borrar_patron_tipo(nuevo.id).expect("ya borrado"));
+        assert_eq!(
+            almacen.listar_patrones_tipo().expect("listar").len(),
+            iniciales.len()
+        );
     }
 
     #[test]

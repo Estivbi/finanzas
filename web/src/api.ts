@@ -322,6 +322,47 @@ export function guardarRegla(payload: {
   });
 }
 
+export interface PatronTipo {
+  id: number;
+  patron: string;
+  tipo: TipoMovimiento;
+}
+
+export interface ResumenReclasificacion {
+  tipos: number;
+  categorias_regla: number;
+  categorias_recurrentes: number;
+}
+
+export function listarPatronesTipo(): Promise<PatronTipo[]> {
+  return pedirJson<PatronTipo[]>("/patrones-tipo");
+}
+
+export function guardarPatronTipo(payload: {
+  patron: string;
+  tipo: TipoMovimiento;
+}): Promise<PatronTipo> {
+  return pedirJson<PatronTipo>("/patrones-tipo", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+// El borrado responde 204 sin cuerpo, por eso no pasa por `pedirJson`.
+export async function borrarPatronTipo(id: number): Promise<void> {
+  const resp = await fetch(`/patrones-tipo/${id}`, { method: "DELETE" });
+  if (!resp.ok) {
+    throw new Error(
+      resp.status === 404 ? "El patrón ya no existe" : `Error HTTP ${resp.status}`
+    );
+  }
+}
+
+export function reclasificarTodo(): Promise<ResumenReclasificacion> {
+  return pedirJson<ResumenReclasificacion>("/reclasificar", { method: "POST" });
+}
+
 export function obtenerSugerencias(): Promise<Sugerencia[]> {
   return pedirJson<Sugerencia[]>("/sugerencias");
 }

@@ -111,6 +111,16 @@ Objetivo: que al importar, la app detecte sola qué movimientos **no** son ingre
 
 Fuera de alcance de esta fase: traspasos entre divisas distintas (importes no iguales), recibos, nómina y préstamos (fase 2), IA (descartada de momento).
 
+## 5.1.b Clasificación automática: recibos, nómina, préstamos y terceros (hito 9, fase 2)
+
+**Tipo del movimiento.** Se decide por una lista de **patrones de tipo** (texto → `Traspaso`, `Inversion`, `Extraordinario`) guardada en SQLite, con valores iniciales y editable desde la pestaña Reglas. Gana el patrón más largo. Préstamos e hipoteca no están en esa lista porque dependen del signo:
+- Dinero que **entra** con "préstamo" o "hipoteca" → `Extraordinario` (no es un ingreso real).
+- Cuota que **sale** → `Operativo`, categoría `Préstamo` (es un gasto fijo real; ocultarla falsearía el margen libre).
+
+**Categoría.** Primero las reglas de categoría (por defecto se añaden `Préstamo` y `Transferencias y bizums`: `bizum`, `transferencia`, `incoming/outgoing transfer`, y las variantes con tilde de `nómina` e `interés`). Lo que siga sin categoría y pertenezca a una serie mensual estable (ya detectada por `analizar_recurrentes`) recibe `Nómina` si es ingreso o `Recibos` si es gasto. Nunca se pisa una categoría que venga de una regla o de una corrección manual.
+
+**Reclasificar todo** (`POST /reclasificar`). Recalcula sobre todo lo ya importado, en este orden: tipo por patrones, traspasos emparejados, categorías por regla y categorías por recurrencia. Respeta lo fijado a mano (`tipo_manual`). Las categorías automáticas `Nómina` y `Recibos` se reevalúan en cada pasada, para que una regla nueva pueda sustituirlas. Se ejecuta también tras cada importación. Devuelve cuántos movimientos cambió en cada paso.
+
 ## 5.2 Resumen por periodo
 
 Toda cifra del resumen dice a qué periodo corresponde. El periodo se elige por **año** y, opcionalmente, **mes** (o "todo el histórico"). Abre en el año en curso si tiene datos; si aún no (p. ej. enero antes de importar), en el último año con datos. Cada año anterior queda consultable en el selector con sus datos intactos. La gráfica mensual muestra los meses del año elegido. La tabla de recurrentes sigue siendo de todo el histórico y así lo indica.
