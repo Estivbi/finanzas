@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use nucleo::importadores::normalizar_concepto;
 use nucleo::metas::Meta;
 use nucleo::modelo::{Banco, Dinero, Movimiento, TipoMovimiento};
@@ -29,8 +29,28 @@ use serde::Serialize;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MovimientoPersistido {
     pub id: i64,
+    /// Su `fecha` es la **efectiva**: la del banco, o el último día del mes imputado.
     #[serde(flatten)]
     pub movimiento: Movimiento,
+    /// Fecha real del extracto; no cambia nunca, de ella depende la deduplicación.
+    pub fecha_banco: NaiveDate,
+    /// Mes (`AAAA-MM`) al que el usuario ha movido el movimiento, si lo hizo.
+    pub mes_imputado: Option<String>,
+}
+
+/// Fecha con la que cuenta un movimiento en resúmenes y filtros: la del banco, o el
+/// último día del mes imputado. Se calcula en SQL para que los filtros de periodo y los
+/// datos que reciben los cálculos usen exactamente la misma fecha. El último día (y no
+/// el mismo día del mes) mantiene a ~30 días las series mensuales como la nómina.
+const FECHA_EFECTIVA: &str = "COALESCE(CASE WHEN mes_imputado IS NULL THEN NULL \
+     ELSE date(mes_imputado || '-01', '+1 month', '-1 day') END, fecha)";
+
+/// Columnas que lee `mapear_movimiento`; `fecha` ya es la efectiva.
+fn columnas_movimiento() -> String {
+    format!(
+        "id, banco, cuenta, {FECHA_EFECTIVA} AS fecha, importe_centimos, comision_centimos, \
+         divisa, concepto, categoria, tipo, huella, fecha AS fecha_banco, mes_imputado"
+    )
 }
 
 /// Regla de categorización persistida en SQLite.
@@ -256,6 +276,15 @@ impl Almacen {
             }
             tx.pragma_update(None, "user_version", 6)?;
             tx.commit()?;
+            version = 6;
+        }
+
+        if version < 7 {
+            // Mes al que el usuario ha movido un movimiento (`AAAA-MM`); NULL = su mes natural.
+            let tx = self.conn.transaction()?;
+            tx.execute_batch("ALTER TABLE movimientos ADD COLUMN mes_imputado TEXT;")?;
+            tx.pragma_update(None, "user_version", 7)?;
+            tx.commit()?;
         }
 
         Ok(())
@@ -315,16 +344,19 @@ impl Almacen {
         let categoria_filtro = filtro.categoria.as_deref();
         let tipo_cod = filtro.tipo.map(TipoMovimiento::codigo);
 
-        let mut stmt = self.conn.prepare(
-            "SELECT id, banco, cuenta, fecha, importe_centimos, comision_centimos, divisa, concepto, categoria, tipo, huella
+        let sql = format!(
+            "SELECT {cols}
              FROM movimientos
              WHERE (?1 IS NULL OR banco = ?1)
-               AND (?2 IS NULL OR fecha >= ?2)
-               AND (?3 IS NULL OR fecha <= ?3)
+               AND (?2 IS NULL OR {efectiva} >= ?2)
+               AND (?3 IS NULL OR {efectiva} <= ?3)
                AND (?4 IS NULL OR categoria = ?4)
                AND (?5 IS NULL OR tipo = ?5)
-             ORDER BY fecha DESC, id DESC",
-        )?;
+             ORDER BY fecha_banco DESC, id DESC",
+            cols = columnas_movimiento(),
+            efectiva = FECHA_EFECTIVA,
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
 
         let filas = stmt.query_map(
             params![banco_cod, desde_str, hasta_str, categoria_filtro, tipo_cod],
@@ -463,8 +495,10 @@ impl Almacen {
         }
 
         let actualizado = tx.query_row(
-            "SELECT id, banco, cuenta, fecha, importe_centimos, comision_centimos, divisa, concepto, categoria, tipo, huella
-             FROM movimientos WHERE id = ?1",
+            &format!(
+                "SELECT {} FROM movimientos WHERE id = ?1",
+                columnas_movimiento()
+            ),
             params![id],
             Self::mapear_movimiento,
         )?;
@@ -489,8 +523,55 @@ impl Almacen {
 
         self.conn
             .query_row(
-                "SELECT id, banco, cuenta, fecha, importe_centimos, comision_centimos, divisa, concepto, categoria, tipo, huella
-                 FROM movimientos WHERE id = ?1",
+                &format!(
+                    "SELECT {} FROM movimientos WHERE id = ?1",
+                    columnas_movimiento()
+                ),
+                params![id],
+                Self::mapear_movimiento,
+            )
+            .optional()
+    }
+
+    /// Fija (o quita, con `None`) el mes al que cuenta un movimiento.
+    ///
+    /// Imputarlo a su mismo mes bancario equivale a quitar la imputación, para que
+    /// "natural" tenga una sola representación (`NULL`). Devuelve `None` si el id no existe.
+    pub fn imputar_mes(
+        &mut self,
+        id: i64,
+        mes: Option<(i32, u32)>,
+    ) -> Result<Option<MovimientoPersistido>, rusqlite::Error> {
+        let fecha_banco: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT fecha FROM movimientos WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(fecha_banco) = fecha_banco else {
+            return Ok(None);
+        };
+
+        let natural = NaiveDate::parse_from_str(&fecha_banco, "%Y-%m-%d")
+            .ok()
+            .map(|f| (f.year(), f.month()));
+        let valor = mes
+            .filter(|m| Some(*m) != natural)
+            .map(|(anio, mes)| format!("{anio:04}-{mes:02}"));
+
+        self.conn.execute(
+            "UPDATE movimientos SET mes_imputado = ?1 WHERE id = ?2",
+            params![valor, id],
+        )?;
+
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {} FROM movimientos WHERE id = ?1",
+                    columnas_movimiento()
+                ),
                 params![id],
                 Self::mapear_movimiento,
             )
@@ -595,13 +676,15 @@ impl Almacen {
 
         let filas: Vec<(MovimientoPersistido, bool)> = {
             let mut stmt = tx.prepare(
+                // Fecha bancaria (no la efectiva): emparejar traspasos es cuestión de
+                // cuándo se movió el dinero, no de a qué mes lo imputa el usuario.
                 "SELECT id, banco, cuenta, fecha, importe_centimos, comision_centimos, divisa,
-                        concepto, categoria, tipo, huella, tipo_manual
+                        concepto, categoria, tipo, huella, fecha, mes_imputado, tipo_manual
                  FROM movimientos",
             )?;
             let filas = stmt.query_map([], |row| {
                 let mov = Self::mapear_movimiento(row)?;
-                let manual: i64 = row.get(11)?;
+                let manual: i64 = row.get(13)?;
                 Ok((mov, manual != 0))
             })?;
             filas.collect::<Result<_, _>>()?
@@ -810,6 +893,16 @@ impl Almacen {
         let tipo_txt: String = row.get(9)?;
         let tipo = TipoMovimiento::desde_codigo(&tipo_txt).unwrap_or(TipoMovimiento::Operativo);
 
+        let fecha_banco_txt: String = row.get(11)?;
+        let fecha_banco =
+            NaiveDate::parse_from_str(&fecha_banco_txt, "%Y-%m-%d").map_err(|err| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    11,
+                    rusqlite::types::Type::Text,
+                    Box::new(err),
+                )
+            })?;
+
         Ok(MovimientoPersistido {
             id: row.get(0)?,
             movimiento: Movimiento {
@@ -824,6 +917,8 @@ impl Almacen {
                 tipo,
                 huella: row.get(10)?,
             },
+            fecha_banco,
+            mes_imputado: row.get(12)?,
         })
     }
 }
@@ -1060,6 +1155,99 @@ mod tests {
         assert_eq!(
             almacen.listar_patrones_tipo().expect("listar").len(),
             iniciales.len()
+        );
+    }
+
+    #[test]
+    fn imputar_mes_mueve_el_movimiento_de_periodo_sin_tocar_la_fecha_bancaria() {
+        let mut almacen = Almacen::en_memoria().expect("almacen en memoria");
+        let lote = vec![
+            mov(
+                Banco::Bbva,
+                (2026, 12, 1),
+                222_395,
+                "Abono de nómina",
+                "nov",
+            ),
+            mov(Banco::Bbva, (2026, 12, 20), -1_000, "Compra", "otra"),
+        ];
+        almacen.insertar_movimientos(&lote).expect("inserción");
+        let id = almacen
+            .listar_movimientos(&FiltroMovimientos::default())
+            .expect("listar")
+            .into_iter()
+            .find(|m| m.movimiento.huella == "nov")
+            .expect("nómina")
+            .id;
+
+        let en_periodo = |almacen: &Almacen, desde: (u32, u32), hasta: (u32, u32)| -> Vec<String> {
+            let filtro = FiltroMovimientos {
+                desde: NaiveDate::from_ymd_opt(2026, desde.0, desde.1),
+                hasta: NaiveDate::from_ymd_opt(2026, hasta.0, hasta.1),
+                ..Default::default()
+            };
+            almacen
+                .listar_movimientos(&filtro)
+                .expect("listar")
+                .into_iter()
+                .map(|m| m.movimiento.huella)
+                .collect()
+        };
+
+        // Sin imputar: cuenta en diciembre.
+        assert_eq!(
+            en_periodo(&almacen, (11, 1), (11, 30)),
+            Vec::<String>::new()
+        );
+
+        let m = almacen
+            .imputar_mes(id, Some((2026, 11)))
+            .expect("imputar")
+            .expect("existe");
+        // Cuenta como el último día de noviembre; la fecha del banco no cambia.
+        assert_eq!(
+            m.movimiento.fecha,
+            NaiveDate::from_ymd_opt(2026, 11, 30).expect("fecha")
+        );
+        assert_eq!(
+            m.fecha_banco,
+            NaiveDate::from_ymd_opt(2026, 12, 1).expect("fecha")
+        );
+        assert_eq!(m.mes_imputado.as_deref(), Some("2026-11"));
+
+        assert_eq!(en_periodo(&almacen, (11, 1), (11, 30)), vec!["nov"]);
+        assert_eq!(en_periodo(&almacen, (12, 1), (12, 31)), vec!["otra"]);
+
+        // Reimportar el mismo extracto no duplica ni pierde la imputación.
+        assert_eq!(
+            almacen.insertar_movimientos(&lote).expect("reimportar"),
+            (0, 2)
+        );
+        assert_eq!(en_periodo(&almacen, (11, 1), (11, 30)), vec!["nov"]);
+
+        // Imputar al mismo mes del banco es quitar la imputación.
+        let m = almacen
+            .imputar_mes(id, Some((2026, 12)))
+            .expect("imputar")
+            .expect("existe");
+        assert_eq!(m.mes_imputado, None);
+        assert_eq!(
+            m.movimiento.fecha,
+            NaiveDate::from_ymd_opt(2026, 12, 1).expect("fecha")
+        );
+
+        // Quitarla explícitamente también funciona; id inexistente da `None`.
+        almacen.imputar_mes(id, Some((2026, 11))).expect("imputar");
+        let m = almacen
+            .imputar_mes(id, None)
+            .expect("quitar")
+            .expect("existe");
+        assert_eq!(m.mes_imputado, None);
+        assert!(
+            almacen
+                .imputar_mes(9_999, Some((2026, 11)))
+                .expect("sin id")
+                .is_none()
         );
     }
 
