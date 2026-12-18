@@ -5,6 +5,7 @@ import {
   Movimiento,
   TipoMovimiento,
   actualizarTipoMovimiento,
+  imputarMesMovimiento,
   corregirCategoria,
   formatearDinero,
   obtenerMovimientos,
@@ -105,6 +106,24 @@ export function VistaMovimientos({ movimientos, onCambio }: Props) {
       await onCambio();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error al cambiar tipo");
+    }
+  }
+
+  // `mes` vacío (input de mes borrado) quita la imputación y devuelve el movimiento a su mes.
+  async function cambiarMes(id: number, mes: string | null) {
+    setError(null);
+    setMensaje(null);
+    try {
+      const actualizado = await imputarMesMovimiento(id, mes);
+      setLista((prev) => prev.map((m) => (m.id === id ? actualizado : m)));
+      setMensaje(
+        actualizado.mes_imputado
+          ? `Movimiento contado en ${actualizado.mes_imputado}. La fecha del banco no cambia. Resumen recalculado.`
+          : "Movimiento devuelto a su mes. Resumen recalculado."
+      );
+      await onCambio();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error al cambiar el mes");
     }
   }
 
@@ -241,7 +260,8 @@ export function VistaMovimientos({ movimientos, onCambio }: Props) {
             <table>
               <thead>
                 <tr>
-                  <th>Fecha</th>
+                  <th>Fecha banco</th>
+                  <th>Cuenta en</th>
                   <th>Banco</th>
                   <th>Concepto</th>
                   <th>Tipo</th>
@@ -252,7 +272,21 @@ export function VistaMovimientos({ movimientos, onCambio }: Props) {
               <tbody>
                 {visibles.map((m) => (
                   <tr key={m.id}>
-                    <td>{m.fecha}</td>
+                    <td>{m.fecha_banco}</td>
+                    <td>
+                      <input
+                        type="month"
+                        aria-label={`Mes al que cuenta el movimiento ${m.id}`}
+                        title="Mes en el que este movimiento cuenta para el resumen y la gráfica"
+                        value={m.mes_imputado ?? m.fecha_banco.slice(0, 7)}
+                        onChange={(e) =>
+                          void cambiarMes(m.id, e.target.value || null)
+                        }
+                      />
+                      {m.mes_imputado && (
+                        <span className="subtitulo"> movido</span>
+                      )}
+                    </td>
                     <td>{ETIQUETA_BANCO[m.banco]}</td>
                     <td>{m.concepto}</td>
                     <td>

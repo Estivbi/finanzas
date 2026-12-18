@@ -230,3 +230,21 @@ Cada decisión incluye contexto, alternativas descartadas, decisión adoptada y 
   - *Columna de origen (`auto`/`regla`/`manual`) también para categorías:* más migración y UI; basta con tratar `Nómina` y `Recibos` como automáticas.
 - **Consecuencias:** Menos trabajo manual y datos antiguos reclasificables sin reimportar. Deuda: lo reclasificado a mano **antes** de la migración v5 no está marcado como manual y puede recalcularse; la clasificación por texto usa subcadenas (un patrón demasiado corto puede casar de más); sigue sin haber IA ni vista de "pendientes de revisar".
 
+---
+
+## 0015 - Mes imputado: mover un movimiento de mes sin tocar su fecha bancaria
+- **Fecha:** 2026-12-18
+- **Estado:** Propuesta
+- **Contexto:** Todo se agrupaba por la fecha en que entra el dinero. Una nómina de noviembre cobrada el 1 de diciembre dejaba noviembre sin ingresos y diciembre con dos, y descuadraba la gráfica, la tasa de ahorro y la capacidad mensual.
+- **Decisión:**
+  - Columna `mes_imputado` (`AAAA-MM`, `NULL` = mes natural), migración v7, editable con `PATCH /movimientos/{id}/mes` y un selector de mes en Movimientos.
+  - La fecha bancaria no cambia, así que la huella de deduplicación sigue igual y reimportar no duplica ni pierde la imputación.
+  - A efectos de cálculo y filtros el movimiento cuenta con la **fecha efectiva**: el último día del mes imputado. Se calcula en SQL (`FECHA_EFECTIVA`) y la usan por igual los filtros de periodo y los datos que reciben los cálculos, de modo que `nucleo` no necesita saber nada de imputaciones.
+  - Imputar al mismo mes del banco equivale a quitar la imputación.
+  - Emparejar traspasos y detectar series mensuales al reclasificar usan la fecha bancaria.
+- **Alternativas descartadas:**
+  - *Mismo día del mes imputado (1 dic → 1 nov):* la nómina quedaba a 1 día de la del 31 de octubre y se rompía la detección de series mensuales (25-35 días). El último día del mes la deja a ~30.
+  - *Campo nuevo en `Movimiento`:* obligaba a tocar los ~30 constructores y todos los cálculos.
+  - *Imputación automática de nóminas cobradas los primeros días del mes:* es una suposición que puede fallar; se prefiere no clasificar a clasificar mal y sugerirla más adelante.
+- **Consecuencias:** El mes a mes refleja a qué mes pertenece cada ingreso o gasto. Límite: los cálculos de `/resumen` y `/recurrentes` ven la fecha efectiva, por lo que mezclar movimientos movidos y no movidos de una misma serie puede alterar los intervalos entre cobros. Hay que imputar la serie con criterio coherente.
+

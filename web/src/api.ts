@@ -19,7 +19,12 @@ export interface Movimiento {
   id: number;
   banco: Banco;
   cuenta: string;
+  /** Fecha con la que cuenta: la del banco, o el último día del mes imputado. */
   fecha: string;
+  /** Fecha real del extracto. */
+  fecha_banco: string;
+  /** `AAAA-MM` al que el usuario ha movido el movimiento, o `null` si cuenta en el suyo. */
+  mes_imputado: string | null;
   importe: number;
   comision: number;
   divisa: string;
@@ -319,6 +324,17 @@ export function guardarRegla(payload: {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+  });
+}
+
+export function imputarMesMovimiento(
+  id: number,
+  mes: string | null
+): Promise<Movimiento> {
+  return pedirJson<Movimiento>(`/movimientos/${id}/mes`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mes }),
   });
 }
 
