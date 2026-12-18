@@ -212,3 +212,21 @@ Cada decisión incluye contexto, alternativas descartadas, decisión adoptada y 
   - *Calcular el periodo en el backend:* `/resumen` ya acepta `desde` y `hasta`; no hacía falta tocarlo.
 - **Consecuencias:** Ninguna cifra es ambigua y los años pasados se archivan solos. Deuda: `npm test` usa una opción experimental de Node; si cambia, hay que ajustar el script. Las tablas de recurrentes siguen siendo de todo el histórico.
 
+---
+
+## 0014 - Clasificación automática: patrones de tipo editables, préstamos por signo y recurrencia (Hito 9, fase 2)
+- **Fecha:** 2026-12-18
+- **Estado:** Propuesta
+- **Contexto:** Tras el emparejado de traspasos seguían contando como ingreso las transferencias de terceros, la nómina no se categorizaba (la regla `nomina` no casa con "nómina" porque la normalización no quita tildes) y cualquier "préstamo" se excluía del flujo, ocultando cuotas que sí se pagan. Los textos de tipo estaban fijos en el código.
+- **Decisión:**
+  - `PatronTipo` y `clasificar_tipo` en `nucleo::reglas`; los patrones viven en la tabla `patrones_tipo` (migración v6, con valores iniciales) y se editan desde la pestaña Reglas. Gana el patrón más largo.
+  - Préstamo/hipoteca dependen del signo: lo que entra es `Extraordinario`; la cuota que sale es gasto `Operativo` con categoría `Préstamo`.
+  - Reglas de categoría nuevas por defecto: `Préstamo`, `Transferencias y bizums` y variantes con tilde de nómina e interés (la normalización no se toca: forma parte de la huella de deduplicación).
+  - Series mensuales estables sin categoría reciben `Nómina` o `Recibos`. Ambas son automáticas y se reevalúan en cada pasada.
+  - `reclasificar_todo` calcula todo en memoria dentro de una transacción y escribe solo lo que cambia (idempotente). Sustituye a `reclasificar_traspasos`. Se ejecuta tras cada importación y con `POST /reclasificar`.
+- **Alternativas descartadas:**
+  - *Quitar tildes en `normalizar_concepto`:* rompería la deduplicación de todo lo ya importado.
+  - *Marcar `Incoming/Outgoing transfer` como traspaso por texto:* ocultaría pagos reales a terceros.
+  - *Columna de origen (`auto`/`regla`/`manual`) también para categorías:* más migración y UI; basta con tratar `Nómina` y `Recibos` como automáticas.
+- **Consecuencias:** Menos trabajo manual y datos antiguos reclasificables sin reimportar. Deuda: lo reclasificado a mano **antes** de la migración v5 no está marcado como manual y puede recalcularse; la clasificación por texto usa subcadenas (un patrón demasiado corto puede casar de más); sigue sin haber IA ni vista de "pendientes de revisar".
+

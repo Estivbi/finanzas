@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use chrono::{DateTime, NaiveDate};
 use nucleo::contexto_ia::construir_contexto_financiero;
@@ -21,13 +21,14 @@ use nucleo::importadores::trade_republic::ImportadorTradeRepublic;
 use nucleo::metas::{Meta, ProyeccionMeta, ahorro_mensual_medio, proyectar_meta};
 use nucleo::modelo::{Banco, Dinero, ErrorFila, TipoMovimiento};
 use nucleo::recurrentes::{AnalisisRecurrentes, analizar_recurrentes};
-use nucleo::reglas::{PRIORIDAD_USUARIO, aplicar_reglas};
+use nucleo::reglas::{PRIORIDAD_USUARIO, PatronTipo, aplicar_reglas};
 use nucleo::resumen::{CapacidadMensual, Resumen, calcular_capacidad_mensual, calcular_resumen};
 use nucleo::sugerencias::{Sugerencia, generar_sugerencias};
 use serde::{Deserialize, Serialize};
 
 use crate::almacen::{
-    Almacen, FiltroMovimientos, MetaPersistida, MovimientoPersistido, ReglaPersistida,
+    Almacen, FiltroMovimientos, MetaPersistida, MovimientoPersistido, PatronTipoPersistido,
+    ReglaPersistida, ResumenReclasificacion,
 };
 use crate::estaticos;
 use crate::llm::{ConfigLlm, EstadoLlm, MensajeChat, conversar, estado_desactivado};
@@ -83,6 +84,12 @@ struct RespuestaResumen {
 
 #[derive(Deserialize)]
 struct CuerpoActualizarTipo {
+    tipo: TipoMovimiento,
+}
+
+#[derive(Deserialize)]
+struct CuerpoPatronTipo {
+    patron: String,
     tipo: TipoMovimiento,
 }
 
@@ -201,6 +208,12 @@ pub fn router(almacen: Almacen, llm: Option<ConfigLlm>) -> Router {
         .route("/movimientos/{id}/tipo", patch(actualizar_tipo))
         .route("/resumen", get(obtener_resumen))
         .route("/reglas", get(listar_reglas).post(crear_regla))
+        .route(
+            "/patrones-tipo",
+            get(listar_patrones_tipo).post(guardar_patron_tipo),
+        )
+        .route("/patrones-tipo/{id}", delete(borrar_patron_tipo))
+        .route("/reclasificar", post(reclasificar))
         .route("/recurrentes", get(obtener_recurrentes))
         .route("/metas", get(listar_metas).post(guardar_meta))
         .route("/sugerencias", get(obtener_sugerencias))
@@ -232,7 +245,13 @@ async fn importar(
             .iter()
             .map(ReglaPersistida::como_regla)
             .collect();
-        aplicar_reglas(&mut resultado.movimientos, &reglas);
+        let patrones: Vec<PatronTipo> = almacen
+            .listar_patrones_tipo()
+            .map_err(|_| error_interno("no se pudieron leer los patrones de tipo"))?
+            .into_iter()
+            .map(|p| p.patron)
+            .collect();
+        aplicar_reglas(&mut resultado.movimientos, &reglas, &patrones);
 
         let conteo = almacen
             .insertar_movimientos(&resultado.movimientos)
@@ -240,10 +259,13 @@ async fn importar(
 
         // Se ejecuta aunque no haya movimientos nuevos: reimportar sirve para aplicar
         // la detección a datos que ya estaban en la base.
-        let traspasos = almacen
-            .reclasificar_traspasos()
-            .map_err(|_| error_interno("no se pudieron clasificar los traspasos"))?;
-        eprintln!("POST /importar traspasos_detectados={traspasos}");
+        let cambios = almacen
+            .reclasificar_todo()
+            .map_err(|_| error_interno("no se pudo reclasificar tras importar"))?;
+        eprintln!(
+            "POST /importar reclasificados tipos={} cat_regla={} cat_recurrentes={}",
+            cambios.tipos, cambios.categorias_regla, cambios.categorias_recurrentes
+        );
         conteo
     };
 
@@ -410,6 +432,79 @@ async fn crear_regla(
         regla,
         movimientos_actualizados,
     }))
+}
+
+async fn listar_patrones_tipo(
+    State(estado): State<Estado>,
+) -> Result<Json<Vec<PatronTipoPersistido>>, ErrorHttp> {
+    let almacen = estado
+        .almacen
+        .lock()
+        .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
+    let patrones = almacen
+        .listar_patrones_tipo()
+        .map_err(|_| error_interno("no se pudieron consultar los patrones de tipo"))?;
+    eprintln!("GET /patrones-tipo total={}", patrones.len());
+    Ok(Json(patrones))
+}
+
+async fn guardar_patron_tipo(
+    State(estado): State<Estado>,
+    Json(cuerpo): Json<CuerpoPatronTipo>,
+) -> Result<Json<PatronTipoPersistido>, ErrorHttp> {
+    if cuerpo.patron.trim().is_empty() {
+        return Err(error_peticion("el patrón no puede estar vacío"));
+    }
+    let mut almacen = estado
+        .almacen
+        .lock()
+        .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
+    let guardado = almacen
+        .guardar_patron_tipo(&cuerpo.patron, cuerpo.tipo)
+        .map_err(|_| error_interno("no se pudo guardar el patrón de tipo"))?;
+    eprintln!("POST /patrones-tipo id={}", guardado.id);
+    Ok(Json(guardado))
+}
+
+async fn borrar_patron_tipo(
+    State(estado): State<Estado>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ErrorHttp> {
+    let mut almacen = estado
+        .almacen
+        .lock()
+        .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
+    let existia = almacen
+        .borrar_patron_tipo(id)
+        .map_err(|_| error_interno("no se pudo borrar el patrón de tipo"))?;
+    eprintln!("DELETE /patrones-tipo/{id} existia={existia}");
+    if existia {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err((
+            StatusCode::NOT_FOUND,
+            Json(ErrorApi {
+                error: "patrón no encontrado".to_string(),
+            }),
+        ))
+    }
+}
+
+async fn reclasificar(
+    State(estado): State<Estado>,
+) -> Result<Json<ResumenReclasificacion>, ErrorHttp> {
+    let mut almacen = estado
+        .almacen
+        .lock()
+        .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
+    let resumen = almacen
+        .reclasificar_todo()
+        .map_err(|_| error_interno("no se pudo reclasificar"))?;
+    eprintln!(
+        "POST /reclasificar tipos={} cat_regla={} cat_recurrentes={}",
+        resumen.tipos, resumen.categorias_regla, resumen.categorias_recurrentes
+    );
+    Ok(Json(resumen))
 }
 
 async fn corregir_categoria(
