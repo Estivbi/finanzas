@@ -178,3 +178,19 @@ Cada decisión incluye contexto, alternativas descartadas, decisión adoptada y 
   - *Acoplar a la API propietaria de Ollama o a un SDK externo de Node:* Restringiría proveedores o rompería el binario único.
   - *Enviar filas crudas de movimientos al LLM:* Expondría datos sensibles innecesariamente y permitiría al modelo inventar sumas.
 - **Consecuencias:** Compatible con cualquier proveedor OpenAI-compatible local o en nube, privacidad preservada por defecto y `nucleo` 100% libre de red.
+
+---
+
+## 0012 - Emparejado de traspasos entre cuentas propias (Hito 9, fase 1)
+- **Fecha:** 2026-12-18
+- **Estado:** Propuesta
+- **Contexto:** Un traspaso entre BBVA, Revolut o Trade Republic aparece como ingreso en una cuenta y gasto en otra. La inferencia por texto (`inferir_tipo_movimiento`) no lo detecta si el concepto no lo dice, y los ingresos de un mes salían inflados.
+- **Decisión:**
+  - Nuevo módulo puro `nucleo::traspasos` que empareja movimientos de importe opuesto entre cuentas distintas en una ventana de 3 días, solo si la pareja es inequívoca.
+  - Se ejecuta tras cada importación sobre toda la base (los extractos pueden llegar en días distintos).
+  - Nueva columna `tipo_manual` (migración v5): lo que el usuario reclasifica a mano nunca lo pisa el automático.
+- **Alternativas descartadas:**
+  - *Solo texto del concepto:* depende de cómo redacte cada banco y falla en silencio.
+  - *Emparejado voraz por fecha más cercana:* clasificaría gastos reales como traspaso cuando coinciden importes. Se prefiere no clasificar a clasificar mal, porque el usuario puede corregir a mano pero no ve lo que se clasificó mal sin avisar.
+- **Consecuencias:** Menos ingresos y gastos falsos sin IA ni dependencias. Límite conocido: no cubre traspasos con cambio de divisa ni importes que difieran por comisión.
+
