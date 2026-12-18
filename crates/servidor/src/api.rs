@@ -88,6 +88,23 @@ struct CuerpoActualizarTipo {
 }
 
 #[derive(Deserialize)]
+struct CuerpoImputarMes {
+    /// `AAAA-MM`, o `null` para quitar la imputación.
+    mes: Option<String>,
+}
+
+/// Interpreta `AAAA-MM` con año de 4 cifras y mes 1-12; cualquier otra cosa es `None`.
+fn parsear_mes(texto: &str) -> Option<(i32, u32)> {
+    let (anio, mes) = texto.split_once('-')?;
+    if anio.len() != 4 || mes.len() != 2 {
+        return None;
+    }
+    let anio: i32 = anio.parse().ok()?;
+    let mes: u32 = mes.parse().ok()?;
+    (1..=12).contains(&mes).then_some((anio, mes))
+}
+
+#[derive(Deserialize)]
 struct CuerpoPatronTipo {
     patron: String,
     tipo: TipoMovimiento,
@@ -206,6 +223,7 @@ pub fn router(almacen: Almacen, llm: Option<ConfigLlm>) -> Router {
         .route("/movimientos", get(listar_movimientos))
         .route("/movimientos/{id}/categoria", patch(corregir_categoria))
         .route("/movimientos/{id}/tipo", patch(actualizar_tipo))
+        .route("/movimientos/{id}/mes", patch(imputar_mes))
         .route("/resumen", get(obtener_resumen))
         .route("/reglas", get(listar_reglas).post(crear_regla))
         .route(
@@ -432,6 +450,42 @@ async fn crear_regla(
         regla,
         movimientos_actualizados,
     }))
+}
+
+async fn imputar_mes(
+    State(estado): State<Estado>,
+    Path(id): Path<i64>,
+    Json(cuerpo): Json<CuerpoImputarMes>,
+) -> Result<Json<MovimientoPersistido>, ErrorHttp> {
+    let mes = match cuerpo.mes.as_deref() {
+        None => None,
+        Some(texto) => Some(
+            parsear_mes(texto)
+                .ok_or_else(|| error_peticion("el mes debe tener el formato AAAA-MM"))?,
+        ),
+    };
+
+    let actualizado = {
+        let mut almacen = estado
+            .almacen
+            .lock()
+            .map_err(|_| error_interno("error interno al acceder a la base de datos"))?;
+        almacen
+            .imputar_mes(id, mes)
+            .map_err(|_| error_interno("no se pudo cambiar el mes del movimiento"))?
+    };
+
+    let Some(mov) = actualizado else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(ErrorApi {
+                error: "movimiento no encontrado".to_string(),
+            }),
+        ));
+    };
+
+    eprintln!("PATCH /movimientos/{id}/mes mes={:?}", cuerpo.mes);
+    Ok(Json(mov))
 }
 
 async fn listar_patrones_tipo(
@@ -979,5 +1033,53 @@ mod tests {
         .await
         .expect_err("debe devolver 503 si IA está desactivada");
         assert_eq!(err_chat.0, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn parsear_mes_acepta_solo_aaaa_mm_valido() {
+        assert_eq!(parsear_mes("2026-11"), Some((2026, 11)));
+        assert_eq!(parsear_mes("2026-01"), Some((2026, 1)));
+        for malo in [
+            "2026-13",
+            "2026-00",
+            "2026-1",
+            "26-11",
+            "2026/11",
+            "",
+            "abc",
+            "2026-11-01",
+        ] {
+            assert_eq!(parsear_mes(malo), None, "{malo}");
+        }
+    }
+
+    #[tokio::test]
+    async fn imputar_mes_valida_formato_y_existencia() {
+        let estado: Estado = Arc::new(EstadoApp {
+            almacen: Mutex::new(Almacen::en_memoria().expect("BD en memoria")),
+            llm: None,
+        });
+
+        let invalido = imputar_mes(
+            State(Arc::clone(&estado)),
+            Path(1),
+            Json(CuerpoImputarMes {
+                mes: Some("2026-13".to_string()),
+            }),
+        )
+        .await
+        .expect_err("mes inválido");
+        assert_eq!(invalido.0, StatusCode::BAD_REQUEST);
+
+        let inexistente = imputar_mes(
+            State(estado),
+            Path(42),
+            Json(CuerpoImputarMes {
+                mes: Some("2026-11".to_string()),
+            }),
+        )
+        .await
+        .expect_err("id inexistente");
+        assert_eq!(inexistente.0, StatusCode::NOT_FOUND);
     }
 }

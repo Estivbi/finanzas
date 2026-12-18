@@ -125,6 +125,15 @@ Fuera de alcance de esta fase: traspasos entre divisas distintas (importes no ig
 
 Toda cifra del resumen dice a qué periodo corresponde. El periodo se elige por **año** y, opcionalmente, **mes** (o "todo el histórico"). Abre en el año en curso si tiene datos; si aún no (p. ej. enero antes de importar), en el último año con datos. Cada año anterior queda consultable en el selector con sus datos intactos. La gráfica mensual muestra los meses del año elegido. La tabla de recurrentes sigue siendo de todo el histórico y así lo indica.
 
+## 5.3 Mes al que pertenece un movimiento
+
+Por defecto un movimiento cuenta en el mes de su fecha bancaria. Caso típico: la nómina de noviembre cobrada el 1 de diciembre descuadra los dos meses. Cada movimiento admite un **mes imputado** que el usuario fija a mano desde Movimientos:
+- La fecha bancaria no cambia, así que la deduplicación al reimportar no se ve afectada.
+- A efectos de resumen, gráfica, metas, sugerencias y filtros de periodo, el movimiento cuenta con fecha **el último día del mes imputado**. Se elige el último día y no el mismo día del mes porque una nómina cobrada a final de mes y otra cobrada el día 1 del siguiente, imputada al anterior, quedan a ~30 días y siguen formando una serie mensual (el mismo día del mes las pondría a 1 día y rompería la detección de recurrentes).
+- Imputar al mismo mes de la fecha bancaria equivale a quitar la imputación.
+- La lista de movimientos muestra la fecha bancaria y una marca con el mes imputado.
+- Endpoint: `PATCH /movimientos/{id}/mes` con `{"mes": "2026-11"}` o `{"mes": null}` para quitarla.
+
 ## 6. Criterios de calidad
 - TDD en `nucleo`: cada regla, parser y cálculo con tests, incluidos casos límite (importes negativos, divisas, filas rotas, duplicados, meses de 28/29/30/31 días).
 - `cargo clippy` y `cargo fmt` limpios.
