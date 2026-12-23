@@ -5,6 +5,7 @@
 //! en `errores` sin abortar el resto del archivo.
 
 pub mod bbva;
+pub mod generico;
 pub mod revolut;
 pub mod trade_republic;
 
