@@ -159,6 +159,7 @@ pub enum Banco {
     Revolut,
     Bbva,
     TradeRepublic,
+    Otro,
 }
 
 impl Banco {
@@ -167,6 +168,7 @@ impl Banco {
             Self::Revolut => "revolut",
             Self::Bbva => "bbva",
             Self::TradeRepublic => "trade_republic",
+            Self::Otro => "otro",
         }
     }
 
@@ -175,6 +177,7 @@ impl Banco {
             "revolut" => Some(Self::Revolut),
             "bbva" => Some(Self::Bbva),
             "trade_republic" => Some(Self::TradeRepublic),
+            "otro" => Some(Self::Otro),
             _ => None,
         }
     }

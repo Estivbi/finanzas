@@ -144,6 +144,7 @@ export function VistaMovimientos({ movimientos, onCambio }: Props) {
             <option value="revolut">Revolut</option>
             <option value="bbva">BBVA</option>
             <option value="trade_republic">Trade Republic</option>
+            <option value="otro">Otro banco</option>
           </select>
         </label>
         <label className="campo">

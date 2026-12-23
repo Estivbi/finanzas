@@ -1,7 +1,7 @@
 // Cliente HTTP tipado contra la API local en 127.0.0.1.
 // Todos los importes llegan y se envían como enteros en céntimos.
 
-export type Banco = "revolut" | "bbva" | "trade_republic";
+export type Banco = "revolut" | "bbva" | "trade_republic" | "otro";
 export type TipoMovimiento =
   | "operativo"
   | "traspaso"
@@ -188,6 +188,7 @@ export const ETIQUETA_BANCO: Record<Banco, string> = {
   revolut: "Revolut",
   bbva: "BBVA",
   trade_republic: "Trade Republic",
+  otro: "Otro banco",
 };
 
 /** Formatea céntimos enteros en formato español sin pasar por `f64`. */
@@ -227,11 +228,30 @@ async function pedirJson<T>(url: string, opciones?: RequestInit): Promise<T> {
   return (await resp.json()) as T;
 }
 
+export interface MapeoCsvGenerico {
+  cuenta: string;
+  col_fecha: string;
+  col_concepto: string;
+  col_importe: string;
+  col_divisa?: string;
+  divisa?: string;
+}
+
 export function importarArchivo(
   banco: Banco,
-  contenido: ArrayBuffer
+  contenido: ArrayBuffer,
+  mapeo?: MapeoCsvGenerico
 ): Promise<RespuestaImportar> {
-  return pedirJson<RespuestaImportar>(`/importar?banco=${encodeURIComponent(banco)}`, {
+  const params = new URLSearchParams({ banco });
+  if (banco === "otro" && mapeo) {
+    if (mapeo.cuenta.trim()) params.set("cuenta", mapeo.cuenta.trim());
+    params.set("col_fecha", mapeo.col_fecha);
+    params.set("col_concepto", mapeo.col_concepto);
+    params.set("col_importe", mapeo.col_importe);
+    if (mapeo.col_divisa?.trim()) params.set("col_divisa", mapeo.col_divisa.trim());
+    if (mapeo.divisa?.trim()) params.set("divisa", mapeo.divisa.trim().toUpperCase());
+  }
+  return pedirJson<RespuestaImportar>(`/importar?${params.toString()}`, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },
     body: contenido,
