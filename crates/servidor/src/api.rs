@@ -16,6 +16,7 @@ use chrono::{DateTime, NaiveDate};
 use nucleo::contexto_ia::construir_contexto_financiero;
 use nucleo::importadores::Importador;
 use nucleo::importadores::bbva::ImportadorBbva;
+use nucleo::importadores::generico::{ConfigCsvGenerico, ImportadorGenerico};
 use nucleo::importadores::revolut::ImportadorRevolut;
 use nucleo::importadores::trade_republic::ImportadorTradeRepublic;
 use nucleo::metas::{Meta, ProyeccionMeta, ahorro_mensual_medio, proyectar_meta};
@@ -49,6 +50,27 @@ struct ErrorApi {
 #[derive(Deserialize)]
 struct QueryImportar {
     banco: Banco,
+    cuenta: Option<String>,
+    col_fecha: Option<String>,
+    col_concepto: Option<String>,
+    col_importe: Option<String>,
+    col_divisa: Option<String>,
+    divisa: Option<String>,
+}
+
+#[cfg(test)]
+impl QueryImportar {
+    fn solo_banco(banco: Banco) -> Self {
+        Self {
+            banco,
+            cuenta: None,
+            col_fecha: None,
+            col_concepto: None,
+            col_importe: None,
+            col_divisa: None,
+            divisa: None,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -250,6 +272,35 @@ async fn importar(
         Banco::Revolut => ImportadorRevolut.importar(cuerpo.as_ref()),
         Banco::Bbva => ImportadorBbva.importar(cuerpo.as_ref()),
         Banco::TradeRepublic => ImportadorTradeRepublic.importar(cuerpo.as_ref()),
+        Banco::Otro => {
+            let col_fecha = query
+                .col_fecha
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| error_peticion("falta el parámetro col_fecha para CSV genérico"))?;
+            let col_concepto = query
+                .col_concepto
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    error_peticion("falta el parámetro col_concepto para CSV genérico")
+                })?;
+            let col_importe = query
+                .col_importe
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    error_peticion("falta el parámetro col_importe para CSV genérico")
+                })?;
+
+            let cfg = ConfigCsvGenerico {
+                cuenta: query.cuenta.unwrap_or_else(|| "Otro banco".to_string()),
+                col_fecha,
+                col_concepto,
+                col_importe,
+                col_divisa: query.col_divisa.filter(|s| !s.trim().is_empty()),
+                divisa_defecto: query.divisa.unwrap_or_else(|| "EUR".to_string()),
+                delimitador: None,
+            };
+            ImportadorGenerico::nuevo(cfg).importar(cuerpo.as_ref())
+        }
     };
 
     let (importados, duplicados) = {
@@ -835,9 +886,7 @@ mod tests {
         // 1ª importación Revolut (categorizada automáticamente con reglas por defecto)
         let Json(r1) = importar(
             State(Arc::clone(&estado)),
-            Query(QueryImportar {
-                banco: Banco::Revolut,
-            }),
+            Query(QueryImportar::solo_banco(Banco::Revolut)),
             rev_csv.clone(),
         )
         .await
@@ -850,9 +899,7 @@ mod tests {
         // 2ª importación Revolut: todo duplicado
         let Json(r2) = importar(
             State(Arc::clone(&estado)),
-            Query(QueryImportar {
-                banco: Banco::Revolut,
-            }),
+            Query(QueryImportar::solo_banco(Banco::Revolut)),
             rev_csv,
         )
         .await
@@ -863,7 +910,7 @@ mod tests {
         // BBVA y Trade Republic
         let Json(rb) = importar(
             State(Arc::clone(&estado)),
-            Query(QueryImportar { banco: Banco::Bbva }),
+            Query(QueryImportar::solo_banco(Banco::Bbva)),
             bbva_csv,
         )
         .await
@@ -872,9 +919,7 @@ mod tests {
 
         let Json(rt) = importar(
             State(Arc::clone(&estado)),
-            Query(QueryImportar {
-                banco: Banco::TradeRepublic,
-            }),
+            Query(QueryImportar::solo_banco(Banco::TradeRepublic)),
             tr_csv,
         )
         .await
@@ -916,9 +961,7 @@ mod tests {
         );
         let Json(r_nuevo) = importar(
             State(Arc::clone(&estado)),
-            Query(QueryImportar {
-                banco: Banco::Revolut,
-            }),
+            Query(QueryImportar::solo_banco(Banco::Revolut)),
             nuevo_cafe,
         )
         .await
