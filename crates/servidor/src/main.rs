@@ -82,12 +82,26 @@ fn leer_var(clave: &str, env_archivo: &HashMap<String, String>) -> Option<String
 fn resolver_ruta_bd(env_archivo: &HashMap<String, String>) -> Result<PathBuf, String> {
     let directorio = if let Some(dir) = leer_var("FINANZAS_DATA_DIR", env_archivo) {
         PathBuf::from(dir)
-    } else {
+    } else if cfg!(target_os = "windows") {
+        let base = env::var("APPDATA")
+            .or_else(|_| env::var("USERPROFILE"))
+            .map_err(|_| {
+                "no se encontró la variable APPDATA, USERPROFILE ni FINANZAS_DATA_DIR".to_string()
+            })?;
+        PathBuf::from(base).join("finanzas")
+    } else if cfg!(target_os = "macos") {
         let home = env::var("HOME")
             .map_err(|_| "no se encontró la variable HOME ni FINANZAS_DATA_DIR".to_string())?;
         PathBuf::from(home)
             .join("Library")
             .join("Application Support")
+            .join("finanzas")
+    } else {
+        let home = env::var("HOME")
+            .map_err(|_| "no se encontró la variable HOME ni FINANZAS_DATA_DIR".to_string())?;
+        PathBuf::from(home)
+            .join(".local")
+            .join("share")
             .join("finanzas")
     };
 
@@ -179,15 +193,19 @@ async fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Abre la URL local en el navegador por defecto en macOS sin crates externos.
+/// Abre la URL local en el navegador por defecto sin crates externos.
 fn abrir_navegador(url: &str) {
     #[cfg(target_os = "macos")]
     {
         let _ = Command::new("open").arg(url).spawn();
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        let _ = url;
+        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let _ = Command::new("xdg-open").arg(url).spawn();
     }
 }
 

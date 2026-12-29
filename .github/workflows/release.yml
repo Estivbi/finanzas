@@ -22,11 +22,6 @@ jobs:
             ext: tar.gz
             bin: servidor
             out_bin: finanzas
-          - os: macos-13
-            asset: finanzas-macos-x64
-            ext: tar.gz
-            bin: servidor
-            out_bin: finanzas
           - os: ubuntu-latest
             asset: finanzas-linux-x64
             ext: tar.gz
